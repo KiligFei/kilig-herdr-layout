@@ -1,0 +1,154 @@
+param(
+    [switch]$SkipAutoTitle,
+    [switch]$SkipSessionBarPlugin
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$ConfigRoot = Join-Path $HOME '.config\herdr-app'
+$ModsRoot = Join-Path $ConfigRoot 'mods'
+$Versions = Get-Content (Join-Path $RepoRoot 'versions.json') -Raw | ConvertFrom-Json
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$BackupRoot = Join-Path $ConfigRoot "backups\kilig-$Stamp"
+$TempRoot = Join-Path ([IO.Path]::GetTempPath()) "kilig-herdr-$Stamp"
+
+function Copy-WithBackup {
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][string]$BackupRelative
+    )
+
+    if (Test-Path -LiteralPath $Destination) {
+        $backup = Join-Path $BackupRoot $BackupRelative
+        $backupParent = Split-Path -Parent $backup
+        New-Item -ItemType Directory -Force -Path $backupParent | Out-Null
+        Copy-Item -LiteralPath $Destination -Destination $backup -Recurse -Force
+    }
+
+    $parent = Split-Path -Parent $Destination
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    if (Test-Path -LiteralPath $Destination) {
+        Remove-Item -LiteralPath $Destination -Recurse -Force -Confirm:$false
+    }
+    Copy-Item -LiteralPath $Source -Destination $Destination -Recurse -Force
+}
+
+function Get-PinnedRepo {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)]$Spec
+    )
+
+    $target = Join-Path $TempRoot $Name
+    git clone --filter=blob:none --no-checkout $Spec.url $target
+    if ($LASTEXITCODE -ne 0) { throw "Could not clone $($Spec.url)." }
+    git -C $target checkout --detach $Spec.commit
+    if ($LASTEXITCODE -ne 0) { throw "Could not check out $Name at $($Spec.commit)." }
+    return $target
+}
+
+function Add-AutoTitleKey {
+    $path = Join-Path $ConfigRoot 'keys.json'
+    if (Test-Path -LiteralPath $path) {
+        $backup = Join-Path $BackupRoot 'keys.json'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $backup) | Out-Null
+        Copy-Item -LiteralPath $path -Destination $backup -Force
+    }
+    $keys = if (Test-Path -LiteralPath $path) {
+        Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    } else {
+        @{}
+    }
+    if (-not $keys.ContainsKey('global')) { $keys.global = @{} }
+    $keys.global['cmd-alt-t'] = 'mod.open:auto-title'
+    $keys | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $path -Encoding utf8NoBOM
+}
+
+try {
+    foreach ($command in @('git', 'python', 'herdr-app')) {
+        if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+            throw "Required command '$command' is not available."
+        }
+    }
+
+    New-Item -ItemType Directory -Force -Path $TempRoot, $ModsRoot | Out-Null
+    $bettr = Get-PinnedRepo 'bettr' $Versions.upstreams.bettr
+    $herdrMods = Get-PinnedRepo 'herdr-mods' $Versions.upstreams.herdrMods
+    $skillshare = Get-PinnedRepo 'skillshare' $Versions.upstreams.skillshare
+    $autoTitle = Get-PinnedRepo 'herdr-auto-title' $Versions.upstreams.autoTitle
+
+    git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-skillshare.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Skillshare button patch to Bettr.' }
+
+    $bettrMods = @(
+        'bettr-usage', 'bettr-spaces', 'bettr-chrome', 'bettr-tabs',
+        'bettr-reporter', 'bettr-activity', 'bettr-context', 'bettr-pane',
+        'bettr-changes'
+    )
+    foreach ($name in $bettrMods) {
+        Copy-WithBackup (Join-Path $bettr "mods\$name") (Join-Path $ModsRoot $name) "mods\$name"
+    }
+
+    foreach ($name in @('filetree', 'file-icons')) {
+        Copy-WithBackup (Join-Path $herdrMods "filetree\mods\$name") (Join-Path $ModsRoot $name) "mods\$name"
+    }
+    Copy-WithBackup (Join-Path $herdrMods 'session-bar\mods\session-bar') (Join-Path $ModsRoot 'session-bar') 'mods\session-bar'
+    Copy-WithBackup (Join-Path $skillshare 'herdr\skillshare-mod\mods\skillshare') (Join-Path $ModsRoot 'skillshare') 'mods\skillshare'
+    Copy-WithBackup (Join-Path $autoTitle 'mod\mods\auto-title') (Join-Path $ModsRoot 'auto-title') 'mods\auto-title'
+
+    Copy-WithBackup (Join-Path $RepoRoot 'layout\kilig.json') (Join-Path $ConfigRoot 'layouts\kilig.json') 'layouts\kilig.json'
+    Copy-WithBackup (Join-Path $RepoRoot 'theme\bettr.json') (Join-Path $ConfigRoot 'themes\bettr.json') 'themes\bettr.json'
+    Add-AutoTitleKey
+
+    $modChecks = $bettrMods + @('filetree', 'file-icons', 'session-bar', 'skillshare', 'auto-title')
+    foreach ($name in $modChecks) {
+        herdr-app check (Join-Path $ModsRoot $name)
+        if ($LASTEXITCODE -ne 0) { throw "Herdr validation failed for $name." }
+    }
+
+    if (-not $SkipAutoTitle) {
+        & (Join-Path $autoTitle 'scripts\install.cmd')
+        if ($LASTEXITCODE -ne 0) { throw 'Auto Title service installation failed.' }
+    }
+
+    if (-not $SkipSessionBarPlugin) {
+        if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+            throw "Claude Code is not installed. Re-run with -SkipSessionBarPlugin or install Claude Code first."
+        }
+        $marketplaces = @(claude plugin marketplace list --json | ConvertFrom-Json)
+        if (-not ($marketplaces | Where-Object { $_.name -eq 'herdr-mods' })) {
+            claude plugin marketplace add cybertron288/herdr-mods
+            if ($LASTEXITCODE -ne 0) { throw 'Could not add the herdr-mods marketplace.' }
+        }
+
+        $plugins = @(claude plugin list --json | ConvertFrom-Json)
+        $plugin = $plugins | Where-Object { $_.id -eq 'session-bar@herdr-mods' } | Select-Object -First 1
+        if (-not $plugin) {
+            claude plugin install session-bar@herdr-mods --yes
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the session-bar plugin.' }
+            $plugins = @(claude plugin list --json | ConvertFrom-Json)
+            $plugin = $plugins | Where-Object { $_.id -eq 'session-bar@herdr-mods' } | Select-Object -First 1
+        }
+        if (-not $plugin -or -not $plugin.installPath) { throw 'The installed session-bar plugin cache was not found.' }
+        $register = Join-Path $plugin.installPath 'hooks\register.tsx'
+        $pluginBackup = Join-Path $BackupRoot 'claude\session-bar\register.tsx'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $pluginBackup) | Out-Null
+        Copy-Item -LiteralPath $register -Destination $pluginBackup -Force
+        git -C $herdrMods apply (Join-Path $RepoRoot 'patches\session-bar-windows-magpie.patch')
+        if ($LASTEXITCODE -ne 0) { throw 'Could not apply the session-bar Windows/Magpie patch.' }
+        Copy-Item -LiteralPath (Join-Path $herdrMods 'session-bar\claude-plugin\hooks\register.tsx') -Destination $register -Force
+    }
+
+    herdr-app do layout.switch '{"name":"kilig"}'
+    if ($LASTEXITCODE -ne 0) { throw 'Kilig was installed but could not be selected.' }
+
+    Write-Host "Kilig installed. Backup: $BackupRoot"
+    Write-Host 'Restart Claude Code sessions so session-bar can publish model and context data.'
+} finally {
+    if (Test-Path -LiteralPath $TempRoot) {
+        Remove-Item -LiteralPath $TempRoot -Recurse -Force -Confirm:$false
+    }
+}

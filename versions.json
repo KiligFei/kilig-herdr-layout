@@ -1,0 +1,20 @@
+{
+  "upstreams": {
+    "bettr": {
+      "url": "https://github.com/dissimulate/bettr.git",
+      "commit": "92d041cc55af76b3cfdcf8ca2bc5b72a4d843399"
+    },
+    "herdrMods": {
+      "url": "https://github.com/cybertron288/herdr-mods.git",
+      "commit": "34e7c3348e954fd0a1147b846898db8c3e37e526"
+    },
+    "skillshare": {
+      "url": "https://github.com/runkids/skillshare.git",
+      "commit": "d5859f9ea0e58059e8fd2e47796197a5e29722e2"
+    },
+    "autoTitle": {
+      "url": "https://github.com/kryptamine/herdr-auto-title.git",
+      "commit": "4a42ea1b8edc2c5e5259089f4ee8a1f11f8a4e37"
+    }
+  }
+}

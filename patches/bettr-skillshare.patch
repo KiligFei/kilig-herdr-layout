@@ -1,0 +1,24 @@
+diff --git a/mods/bettr-tabs/main.js b/mods/bettr-tabs/main.js
+index a55150a..ec5bca5 100644
+--- a/mods/bettr-tabs/main.js
++++ b/mods/bettr-tabs/main.js
+@@ -253,6 +253,7 @@ export default class Tabs extends View {
+       ...mods.map(mod => mod.id)];
+     this.syncPanel(space, root, panel, enabled);
+     const open = this.opened(root, panel);
++    const skillshare = find(root, "skillshare-panel");
+     const panelButton = (id, label, icon) => {
+       const on = open.includes(id);
+       // Icon only; the name is the tooltip.
+@@ -274,6 +275,11 @@ export default class Tabs extends View {
+         const mod = mods.find(m => m.id === id);
+         return mod ? panelButton(id, mod.title, mod.icon) : panelButton(id, ...PANEL_BUTTONS[id]);
+       }))
++      // skillshare has its own root panel, not a `panel-body` child, so it gets its own icon.
++      .when(skillshare, el => el.child(chip(h_flex().id("panel-skillshare").w(29).justify_center(), !skillshare.hidden)
++        .tooltip("skillshare").on_mouse_down("left", stop)
++        .on_click(() => run("layout.toggle", { id: "skillshare-panel" }))
++        .child(svg("mods/skillshare/mark.svg").size(14))))
+       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
+         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
+         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

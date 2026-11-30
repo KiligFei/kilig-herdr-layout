@@ -1,0 +1,69 @@
+diff --git a/session-bar/claude-plugin/hooks/register.tsx b/session-bar/claude-plugin/hooks/register.tsx
+index 85ceaa4..eac998c 100644
+--- a/session-bar/claude-plugin/hooks/register.tsx
++++ b/session-bar/claude-plugin/hooks/register.tsx
+@@ -81,14 +81,28 @@ async function routerSwitch($: EngineInterface): Promise<{ status: 'on' | 'off'
+ // null: not in Herdr. Looked up once per load.
+ let herdrFile: Promise<string | null> | null = null
+ 
+-function herdrPath($: EngineInterface): Promise<string | null> {
+-  herdrFile ??= $.process
+-    .run(['sh', '-c', 'printf "%s\\n%s" "$HC_TERMINAL_ID" "$HOME"'])
+-    .then(r => {
+-      const [terminal, home] = r.stdout.split('\n')
++async function readHerdrEnv($: EngineInterface): Promise<{ terminal: string; home: string } | null> {
++  const shell = await $.process
++    .run(['sh', '-c', 'printf "%s\\n%s" "$HC_TERMINAL_ID" "${USERPROFILE:-$HOME}"'])
++    .catch(() => null)
++  if (shell && shell.exitCode === 0) {
++    const [terminal, home] = shell.stdout.split(/\r?\n/)
++
++    if (terminal && home) return { terminal, home }
++  }
++  // Windows started without Git's sh on PATH: ask cmd.exe for the same two values.
++  const cmd = await $.process
++    .run(['cmd', '/d', '/c', 'echo %HC_TERMINAL_ID%& echo %USERPROFILE%'])
++    .catch(() => null)
++  if (!cmd || cmd.exitCode !== 0) return null
++  const [terminal, home] = cmd.stdout.split(/\r?\n/).map(line => line.trim())
++
++  return terminal && home ? { terminal, home } : null
++}
+ 
+-      return r.exitCode === 0 && terminal && home && /^[\w.-]+$/.test(terminal) ? `${home}/.local/state/herdr-session-bar/${terminal}.json` : null
+-    })
++function herdrPath($: EngineInterface): Promise<string | null> {
++  herdrFile ??= readHerdrEnv($)
++    .then(env => (env && /^[\w.-]+$/.test(env.terminal) ? `${env.home}/.local/state/herdr-session-bar/${env.terminal}.json` : null))
+     .catch(() => null)
+ 
+   return herdrFile
+@@ -104,9 +118,9 @@ async function shareWithHerdr($: EngineInterface, info: Info): Promise<void> {
+ 
+ async function refresh($: EngineInterface): Promise<void> {
+   const [sessionModel, routerNow, usage, git] = await Promise.all([
+-    $.session.model(),
++    $.session.model().catch(() => ''),
+     routerSwitch($),
+-    $.session.usage(),
++    $.session.usage().catch(() => null),
+     $.process.run(['git', 'branch', '--show-current']).catch(() => null),
+   ])
+   const router = routerNow.pick
+@@ -114,13 +128,13 @@ async function refresh($: EngineInterface): Promise<void> {
+   const status = branch === null ? null : await $.process.run(['git', 'status', '--porcelain']).catch(() => null)
+   const dirty = status !== null && status.exitCode === 0 && status.stdout.trim() !== ''
+   const meters: Meter[] = [
+-    ...(usage.context.percent == null ? [] : [{ label: 'ctx', percent: usage.context.percent }]),
+-    ...usage.rateLimits.map(limit => ({ label: limitLabel(limit.kind), percent: limit.percentUsed })),
++    ...(usage?.context?.percent == null ? [] : [{ label: 'ctx', percent: usage.context.percent }]),
++    ...(usage?.rateLimits ?? []).map(limit => ({ label: limitLabel(limit.kind), percent: limit.percentUsed })),
+   ].map(meter => ({ ...meter, percent: Math.max(0, Math.min(100, Math.round(meter.percent))) }))
+   const prev = await read($, infoAtom)
+   // A reload resets the module's `effort`; the last one shown lives on in session state.
+   const shownEffort = router?.effort ?? effort ?? (await configuredEffort($)) ?? prev?.effort ?? (await settingsEffort($))
+-  const next: Info = { model: router?.model ?? sessionModel, effort: shownEffort, window: usage.context.window || null, branch, dirty, meters, isRouted: router !== null, router: routerNow.status }
++  const next: Info = { model: router?.model ?? sessionModel, effort: shownEffort, window: usage?.context?.window || null, branch, dirty, meters, isRouted: router !== null, router: routerNow.status }
+ 
+   const changed = JSON.stringify(prev) !== JSON.stringify(next)
+ 
