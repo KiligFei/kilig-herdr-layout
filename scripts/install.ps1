@@ -50,6 +50,26 @@ function Get-PinnedRepo {
     return $target
 }
 
+function Set-HookCommand {
+    # Upstream fragments call `python3 -I ~/.config/herdr-app/...`. Windows has no
+    # python3, and a hook's shell does not expand `~`, so point at this machine's
+    # config folder by absolute path and call `python`.
+    param([Parameter(Mandatory)][string]$ConfigRoot)
+
+    $prefix = $ConfigRoot -replace '\\', '/'
+    foreach ($mod in @('bettr-reporter', 'bettr-usage')) {
+        foreach ($agent in @('claude', 'codex')) {
+            $fragment = Join-Path $ConfigRoot "mods\$mod\hooks\$agent.json"
+            if (-not (Test-Path -LiteralPath $fragment)) { continue }
+            $text = Get-Content -LiteralPath $fragment -Raw
+            $rewritten = $text -replace 'python3 -I ~/\.config/herdr-app', "python -I $prefix"
+            if ($rewritten -ne $text) {
+                Set-Content -LiteralPath $fragment -Value $rewritten -Encoding utf8NoBOM -NoNewline
+            }
+        }
+    }
+}
+
 function Add-AutoTitleKey {
     $path = Join-Path $ConfigRoot 'keys.json'
     if (Test-Path -LiteralPath $path) {
@@ -83,6 +103,9 @@ try {
     git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-skillshare.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Skillshare button patch to Bettr.' }
 
+    git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-reporter-windows.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows reporter patch to Bettr.' }
+
     $bettrMods = @(
         'bettr-usage', 'bettr-spaces', 'bettr-chrome', 'bettr-tabs',
         'bettr-reporter', 'bettr-activity', 'bettr-context', 'bettr-pane',
@@ -91,6 +114,7 @@ try {
     foreach ($name in $bettrMods) {
         Copy-WithBackup (Join-Path $bettr "mods\$name") (Join-Path $ModsRoot $name) "mods\$name"
     }
+    Set-HookCommand -ConfigRoot $ConfigRoot
 
     foreach ($name in @('filetree', 'file-icons')) {
         Copy-WithBackup (Join-Path $herdrMods "filetree\mods\$name") (Join-Path $ModsRoot $name) "mods\$name"
@@ -108,6 +132,12 @@ try {
         herdr-app check (Join-Path $ModsRoot $name)
         if ($LASTEXITCODE -ne 0) { throw "Herdr validation failed for $name." }
     }
+
+    # The reporter mod only publishes labels when its hooks are merged into the agent
+    # settings; without this step Activity and Context stay empty.
+    $hooked = python -I (Join-Path $ModsRoot 'bettr-reporter\setup.py') install
+    if ($LASTEXITCODE -ne 0) { throw 'Could not register the Bettr agent hooks.' }
+    Write-Host "Bettr hooks: $hooked"
 
     if (-not $SkipAutoTitle) {
         & (Join-Path $autoTitle 'scripts\install.cmd')

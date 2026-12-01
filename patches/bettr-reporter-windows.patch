@@ -1,0 +1,64 @@
+diff --git a/mods/bettr-reporter/activity.py b/mods/bettr-reporter/activity.py
+index 47bba29..a0f1c74 100644
+--- a/mods/bettr-reporter/activity.py
++++ b/mods/bettr-reporter/activity.py
+@@ -6,15 +6,17 @@ The log is published as one index label plus one label per turn, so an event
+ re-sends only what changed. It has no provider-specific logic.
+ """
+ import bisect
++import sys
+ 
+ from providers.common import dump
+ 
+ LABEL = "bettr.activity"
+ VERSION = 4
+ MAX_TURNS, MAX_ENTRIES, MAX_REPLY, MAX_ITEMS, MAX_FILES = 300, 60, 2000, 30, 20
+-# A label is one command-line argument to `hc`; Linux allows 128 KiB for one.
++# A label is one command-line argument to `hc`; Linux allows 128 KiB for one,
++# Windows only 32,767 characters for the whole command line.
+ # The index and each turn are kept under this many UTF-8 bytes.
+-MAX_BYTES = 100_000
++MAX_BYTES = 24_000 if sys.platform == "win32" else 100_000
+ # A prompt this long after the open turn's last step starts a new turn: the
+ # agent was interrupted without a stop event, so this is not steering.
+ STALE_TURN = 15 * 60
+diff --git a/mods/bettr-reporter/report.py b/mods/bettr-reporter/report.py
+index f5f66d7..64c74bd 100644
+--- a/mods/bettr-reporter/report.py
++++ b/mods/bettr-reporter/report.py
+@@ -13,10 +13,11 @@ import sys
+ 
+ try:
+     import fcntl
+-except ImportError:  # Windows: the reporter does nothing there.
++except ImportError:  # Windows: byte-range locks from msvcrt replace flock.
+     fcntl = None
++    import msvcrt
+ 
+-if __name__ == "__main__" and (fcntl is None or not os.environ.get("HC_TERMINAL_ID")):
++if __name__ == "__main__" and not os.environ.get("HC_TERMINAL_ID"):
+     # Nothing to publish outside a Herdr terminal: answer before the slower imports.
+     sys.stdin.buffer.read()
+     print("{}")
+@@ -230,7 +231,11 @@ def take(lock, deadline):
+     """Lock a terminal's state, or raise when the hook's time is up."""
+     while True:
+         try:
+-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++            if fcntl is not None:
++                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++            else:
++                lock.seek(0)
++                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+             os.utime(lock.name)  # A lock in use is never old, so `forget_old` keeps it.
+             return
+         except BlockingIOError:
+@@ -243,7 +248,7 @@ def record(event, provider, terminal, folder, send=publish):
+     # The event's time is when the hook started: hooks can reach the lock out of order.
+     now, started = time.time(), time.monotonic()
+     module = adapter(provider)
+-    if not terminal or fcntl is None or module is None or not isinstance(event, dict):
++    if not terminal or module is None or not isinstance(event, dict):
+         return
+     # Normalize before the lock: an adapter can wait for the agent's transcript.
+     events = module.normalize(event)

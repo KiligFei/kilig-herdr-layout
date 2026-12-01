@@ -43,12 +43,23 @@ pwsh -File .\scripts\install.ps1
 
 1. 从 `versions.json` 中的固定 commit 下载四个上游仓库。
 2. 备份即将覆盖的同名布局、主题、mods、`keys.json` 和 session-bar hook。
-3. 安装 Kilig 及依赖，并应用两处本地补丁。
-4. 使用 Auto Title 自带的校验安装流程安装服务程序。
-5. 安装 Claude Code session-bar 插件并应用 Windows/Magpie 补丁。
-6. 运行 `herdr-app check`，然后切换到 Kilig。
+3. 安装 Kilig 及依赖，并应用三处本地补丁（Skillshare 按钮、Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退）。
+4. 把 reporter 的 hook 命令改成本机的 `python -I <绝对路径>`，然后运行 reporter 自带的 `setup.py install`，把 Subagents / Activity / Context（以及用量条）的 hook 合并进 `~/.claude/settings.json`。
+5. 使用 Auto Title 自带的校验安装流程安装服务程序。
+6. 安装 Claude Code session-bar 插件并应用 Windows/Magpie 补丁。
+7. 运行 `herdr-app check`，然后切换到 Kilig。
 
-安装后重启 Claude Code 会话。session-bar 要等新会话产生下一次回复后才会出现模型和 context 数据。
+安装后重启 Claude Code 会话。session-bar 要等新会话产生下一次回复后才会出现模型和 context 数据；Activity/Context 面板要等新会话产生事件后才有内容。
+
+### Windows 上为什么需要那处 reporter 补丁
+
+Bettr 上游的 reporter 只支持 macOS/Linux：`report.py` 直接 `import fcntl`（Windows 没有），读不到就退出，于是 `bettr.activity` / `bettr.context` 这些 label 永远不会被写入，Activity 和 Context 面板一直是空的。`patches/bettr-reporter-windows.patch` 做了两件事：
+
+- `report.py`：没有 `fcntl` 时改用 `msvcrt.locking` 做文件锁。
+- `activity.py`：Windows 上把单个 label 的字节上限从 100 KB 降到 24 KB——label 值要作为一条 `hc label` 命令行参数传过去，而 Windows 整条命令行只有 32,767 个字符。
+
+另外，hook 命令原本是 `python3 -I ~/.config/...`：这台机器只有 `python`，而且 hook 的 shell 不展开 `~`，所以安装脚本会把命令改写成绝对路径。**升级 Bettr、在 Herdr 的 Layout 对话框里重装 reporter，或手动重新拷贝 mods 都会把这些改动覆盖掉**，重新跑一次 `pwsh -File .\scripts\install.ps1` 即可恢复。
+
 
 可选参数：
 
