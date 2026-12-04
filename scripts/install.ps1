@@ -155,6 +155,15 @@ try {
     if (-not $SkipAutoTitle) {
         & (Join-Path $autoTitle 'scripts\install.cmd')
         if ($LASTEXITCODE -ne 0) { throw 'Auto Title service installation failed.' }
+
+        # The service reads its settings once at startup from ~/.config/herdr-auto-title/
+        # config.env; seed it so icons and agent status are on, but never overwrite edits.
+        $titleConfig = Join-Path $HOME '.config\herdr-auto-title\config.env'
+        if (-not (Test-Path -LiteralPath $titleConfig)) {
+            $template = Join-Path $RepoRoot 'config\auto-title.env'
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $titleConfig) | Out-Null
+            Copy-Item -LiteralPath $template -Destination $titleConfig
+        }
     }
 
     if (-not $SkipSessionBarPlugin) {
