@@ -1,0 +1,106 @@
+diff --git a/mods/bettr-spaces/main.js b/mods/bettr-spaces/main.js
+index b25d040..bacbe0d 100644
+--- a/mods/bettr-spaces/main.js
++++ b/mods/bettr-spaces/main.js
+@@ -6,7 +6,7 @@
+ 
+ import { View, div, svg } from "gpui-kit";
+ import { v_flex, h_flex } from "gpui-base";
+-import { spaces, machines, panes, agents, terminals, focused, setAgentOrder, run, openOverlay, hc, theme, shared, setShared, settings } from "herdr";
++import { spaces, machines, panes, agents, terminals, focused, setAgentOrder, run, openOverlay, hc, theme, shared, setShared, settings, layout, layoutOptions } from "herdr";
+ 
+ // Agent and sub-agent rows are ROW tall. A space row is taller by the difference in text size
+ // (15 - 12), so the space between the space name and its first agent's text equals the space
+@@ -65,6 +65,23 @@ let font = "JetBrains Mono";
+ const mono = el => el.font_family(font);
+ const readFont = () => { font = settings()?.font_family || "JetBrains Mono"; };
+ 
++// The sidebar block in the layout. Folded to a rail (44px), the list draws space marks only.
++const findNode = (node, id) => {
++  if (node?.id === id) return node;
++  for (const child of node?.children ?? []) {
++    const found = findNode(child, id);
++    if (found) return found;
++  }
++  return null;
++};
++const railWidth = () => {
++  const sidebar = findNode(layout(), "sidebar");
++  const width = sidebar?.size?.px ?? 0;
++  return !sidebar?.hidden && width > 0 && width < 160;
++};
++// The first letter (or number) of a space's name, as a letter mark.
++const initial = (name) => [...(name ?? "")][0]?.toUpperCase() ?? "?";
++
+ function duration(ms) {
+   const m = Math.floor(ms / 60000);
+   if (m < 1) return "<1m";
+@@ -500,6 +517,26 @@ export default class Spaces extends View {
+       );
+   }
+ 
++  // The folded sidebar: one mark per space, a color dot or (Settings › Look) its letter.
++  rail(t) {
++    const letters = layoutOptions().space_marks === "letter";
++    return v_flex().id("spaces-rail").size_full().min_h(0).bg(t.chrome).py(6).gap(2)
++      .items_center().overflow_y_scrollbar().mode("always")
++      .children(this.sp.map((w) => {
++        const fill = this.colors[w.id] ?? PALETTE[0];
++        return h_flex().id(`space-${w.id}`).w(36).h(30).flex_none().items_center().justify_center().rounded(7)
++          .cursor_pointer().tooltip(w.name)
++          .when(w.active, (el) => el.bg(t.raised))
++          .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
++          .on_click(() => run("space.select", { id: w.id }))
++          .on_mouse_down("right", () => this.menu(w))
++          .child(letters
++            ? h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center()
++              .text_size(10).font_bold().text_color("#1a1a1a").child(initial(w.name))
++            : div().size(12).flex_none().rounded(4).bg(fill).opacity(w.active ? 1 : 0.7));
++      }));
++  }
++
+   render() {
+     const t = theme();
+     readFont();
+@@ -517,6 +554,8 @@ export default class Spaces extends View {
+     }
+     if (changed) setShared("space.colors", kept);
+     this.sp = sp; this.colors = kept;
++    // A folded sidebar keeps the spaces reachable as marks, so it never needs hiding.
++    if (railWidth()) return this.rail(t);
+     const list = this.grouped(t);
+     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+       .child(v_flex().id("spaces-list").flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always")
+diff --git a/mods/bettr-tabs/main.js b/mods/bettr-tabs/main.js
+index ec5bca5..9af4a26 100644
+--- a/mods/bettr-tabs/main.js
++++ b/mods/bettr-tabs/main.js
+@@ -241,6 +241,17 @@ export default class Tabs extends View {
+     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
+       ? Math.max(paneEdge, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+       : paneEdge;
++    // The sidebar folds to a 44px rail: space marks only, so its brand and footer would clip.
++    const folded = Boolean(sidebar) && !sidebar.hidden && (sidebar.size?.px ?? 0) < 160;
++    const toggleSidebar = () => {
++      if (!sidebar) return;
++      if (!folded) setShared("bettr.sidebarWidth", sidebar.size?.px ?? 268);
++      for (const id of ["brand", "sidebar-footer"]) {
++        if (!find(layout(), id)) continue;
++        run(folded ? "layout.show" : "layout.hide", { id });
++      }
++      run("layout.resize", { id: "sidebar", px: folded ? shared("bettr.sidebarWidth") ?? 268 : 44 });
++    };
+     const panel = find(root, "panel");
+     // A new order from the Layout dialog applies now, not at the next block check.
+     const order = JSON.stringify(panelOrder());
+@@ -269,6 +280,10 @@ export default class Tabs extends View {
+       // The button released outside the bar gives no mouse-up here: the pointer's exit ends the drag.
+       .on_hover(on => { if (!on) this.pressed = null; })
+       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
++      // The sidebar's fold button lives here, so it stays reachable while the sidebar is a rail.
++      .when(Boolean(sidebar), el => el.child(button("sidebar-toggle",
++        svg(`mods/workspace-chrome/${folded ? "panel-right" : "sidebar"}.svg`).size(16), toggleSidebar)
++        .tooltip(folded ? "Expand sidebar" : "Fold sidebar")))
+       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
+       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+       .children(this.panelIds(root).filter(id => enabled.includes(id)).map(id => {

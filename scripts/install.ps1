@@ -102,6 +102,8 @@ try {
 
     git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-skillshare.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Skillshare button patch to Bettr.' }
+    git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-sidebar-rail.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the sidebar rail patch to Bettr.' }
 
     git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-reporter-windows.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows reporter patch to Bettr.' }

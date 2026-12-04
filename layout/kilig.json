@@ -1,6 +1,119 @@
 {
   "id": "root",
   "type": "row",
+  "title": "Kilig",
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Space between split panes.",
+      "default": "8",
+      "choices": [
+        { "value": "off", "label": "Off" },
+        { "value": "4", "label": "4" },
+        { "value": "8", "label": "8" },
+        { "value": "12", "label": "12" }
+      ],
+      "set": {
+        "off": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 0,
+                "corners": null
+              }
+            }
+          }
+        },
+        "4": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 4,
+                "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+              }
+            }
+          }
+        },
+        "8": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 8,
+                "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+              }
+            }
+          }
+        },
+        "12": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 12,
+                "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "focus_veil": {
+      "kind": "choice",
+      "label": "Focus veil",
+      "description": "Fade panes that don't have the keyboard.",
+      "default": "light",
+      "choices": [
+        { "value": "off", "label": "Off" },
+        { "value": "light", "label": "Light" },
+        { "value": "strong", "label": "Strong" }
+      ],
+      "set": {
+        "off": {
+          "main": {
+            "content": {
+              "pane": {
+                "veil": 0
+              }
+            }
+          }
+        },
+        "light": {
+          "main": {
+            "content": {
+              "pane": {
+                "veil": 0.15
+              }
+            }
+          }
+        },
+        "strong": {
+          "main": {
+            "content": {
+              "pane": {
+                "veil": 0.3
+              }
+            }
+          }
+        }
+      }
+    },
+    "space_marks": {
+      "kind": "choice",
+      "label": "Space marks",
+      "description": "How spaces look in the folded sidebar.",
+      "default": "color",
+      "choices": [
+        {
+          "value": "color",
+          "label": "Color"
+        },
+        {
+          "value": "letter",
+          "label": "Letter"
+        }
+      ]
+    }
+  },
   "children": [
     {
       "id": "sidebar",
@@ -95,6 +208,7 @@
             {
               "id": "main",
               "type": "block",
+              "background": "chrome",
               "content": {
                 "tab": "active",
                 "pane": {
@@ -115,7 +229,8 @@
                     "width": 1,
                     "color": "accent"
                   },
-                  "radius": 10,
+                  "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" },
+                  "veil": 0.15,
                   "gap": 8,
                   "lone": true
                 }

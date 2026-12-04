@@ -19,6 +19,9 @@ Kilig 的本地定制：
 - Skillshare 作为顶部右侧图标按钮，不占用左侧标签空间。
 - session-bar 带 Windows 无 `sh` 环境回退，并允许 Magpie 等代理缺少 Anthropic 用量字段。
 - 布局状态默认不迁移；右栏宽度、展开项等会在新电脑上重新生成。
+- 使用 Herdr 0.1.19+ 的布局选项：Settings › Look 的布局卡片里可调 **Pane gaps**（Off / 4 / 8 / 12）、**Focus veil**（Off / Light / Strong）和 **Space marks**（Color / Letter）。
+- 使用新的 pane `corners` 圆角卡片：全屏程序、终端底色和未聚焦 pane 的 veil 会跟随圆角裁切，而不是旧版 `radius` 的方角背景。
+- 标签栏左侧有侧栏折叠按钮：折叠成 44px 轨道，空格显示为色点或字母（Space marks），标签仍可直接切换 Space；再点一次展开并恢复品牌行、底栏和原宽度。
 
 ## 新电脑安装
 
@@ -43,7 +46,7 @@ pwsh -File .\scripts\install.ps1
 
 1. 从 `versions.json` 中的固定 commit 下载四个上游仓库。
 2. 备份即将覆盖的同名布局、主题、mods、`keys.json` 和 session-bar hook。
-3. 安装 Kilig 及依赖，并应用三处本地补丁（Skillshare 按钮、Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退）。
+3. 安装 Kilig 及依赖，并应用四处本地补丁（Skillshare 按钮、侧栏折叠轨道、Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退）。
 4. 把 reporter 的 hook 命令改成本机的 `python -I <绝对路径>`，然后运行 reporter 自带的 `setup.py install`，把 Subagents / Activity / Context（以及用量条）的 hook 合并进 `~/.claude/settings.json`。
 5. 使用 Auto Title 自带的校验安装流程安装服务程序。
 6. 安装 Claude Code session-bar 插件并应用 Windows/Magpie 补丁。
@@ -96,6 +99,8 @@ session-bar 插件升级后可能覆盖本仓库补丁。重新运行安装器�
 - `layout/kilig.json`：布局定义
 - `theme/bettr.json`：当前使用的主题快照
 - `patches/bettr-skillshare.patch`：顶部 Skillshare 图标按钮
+- `patches/bettr-sidebar-rail.patch`：标签栏侧栏折叠按钮与 44px 轨道（色点/字母）
+- `patches/bettr-reporter-windows.patch`：Windows 下的 reporter 文件锁与 label 上限
 - `patches/session-bar-windows-magpie.patch`：Windows 与代理兼容修复
 - `scripts/install.ps1`：备份、安装、验证和切换脚本
 - `versions.json`：固定上游版本
