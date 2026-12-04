@@ -6,22 +6,31 @@
 
 | 区域 | 使用的项目 | Kilig 中的用途 |
 | --- | --- | --- |
-| 整体框架、侧栏、顶部标签、pane、Changes、Activity、Context | [dissimulate/bettr](https://github.com/dissimulate/bettr) | 紧凑侧栏、标签栏、Git 变化、活动与上下文面板、CPU/GPU/RAM、Bettr 主题 |
-| Files 与文件图标 | [cybertron288/herdr-mods](https://github.com/cybertron288/herdr-mods/tree/main/filetree) | `filetree` + `file-icons` 文件树 |
+| 顶部标签栏、面板工具栏 | [munza/herdr-mods · better-tabs](https://github.com/munza/herdr-mods/tree/main/better-tabs) | 42px 标签栏，Files/Changes/Activity/Context/Skillshare 按钮与 ⋮ 溢出菜单 |
+| 整体框架、pane 头、Activity、Context | [dissimulate/bettr](https://github.com/dissimulate/bettr) | pane 圆角、pane 头、活动与上下文面板、CPU/GPU/RAM、Bettr 主题 |
+| 侧栏 | [munza/herdr-mods · better-sidebar](https://github.com/munza/herdr-mods/tree/main/better-sidebar) + Herdr 自带 `workspace-chrome` | Spaces/Agents 双标签、分支与 PR 状态、底部设置栏、44px 紧凑轨道 |
+| Files 面板 | [munza/herdr-mods · better-files](https://github.com/munza/herdr-mods/tree/main/better-files) | 文件树、文件内语法着色、编辑器打开 |
+| 文件图标 | [munza/herdr-mods · better-icons](https://github.com/munza/herdr-mods/tree/main/better-icons) | VS Code Material Icon Theme 彩色图标，被 better-files / better-changes 自动读取 |
+| Changes 面板 | [munza/herdr-mods · better-changes](https://github.com/munza/herdr-mods/tree/main/better-changes) | Git 变化列表、diff、提交框 |
+| Mod 设置、全局搜索 | [munza/herdr-mods · better-config](https://github.com/munza/herdr-mods/tree/main/better-config) / [better-search](https://github.com/munza/herdr-mods/tree/main/better-search) | 侧栏底栏的 Mod settings 对话框；`Cmd/Alt+P` 搜索标签、agent、空间、文件、命令、PR/issue |
 | 底部状态栏 | [cybertron288/herdr-mods](https://github.com/cybertron288/herdr-mods/tree/main/session-bar) | 分支、模型、effort、上下文与用量信息 |
 | Skillshare | [runkids/skillshare](https://github.com/runkids/skillshare/tree/main/herdr/skillshare-mod) | 独立右侧面板 |
 | Auto Title | [kryptamine/herdr-auto-title](https://github.com/kryptamine/herdr-auto-title/tree/main/mod) | 自动生成标签标题，`Cmd/Alt+T` 打开设置 |
 
 Kilig 的本地定制：
 
-- 删除常驻 Usage 条，但保留隐藏节点，使 Bettr 设置里的开关仍可工作。
-- Files 使用 `filetree`，Changes/Activity/Context 使用 Bettr。
-- Skillshare 作为顶部右侧图标按钮，不占用左侧标签空间。
+- 侧栏改用 Estro 的结构：`workspace-chrome` 品牌行（46px）+ `better-sidebar` `lists`（Spaces/Agents 双标签）+ `better-sidebar` `footer`（37px）。
+- 顶部改用 Estro 的 `better-tabs`（42px），右侧是 `better-sidebar` 的 `panel-toggle`（36px），点击收起或展开 368px 右栏。
+- 右侧面板是一个 `stack`：Files（`better-files`）、Changes（`better-changes`）、Activity、Context（+ cache）；每个空间通过 `rememberPanels` 记住上次打开的面板。
+- Files、Changes 和文件图标使用 Estro 的 `better-files` / `better-changes` / `better-icons`；Activity/Context 仍使用 Bettr。
+- `better-config` 和 `better-search` 不占布局位置：前者是侧栏底栏的 Mod settings 对话框（`Cmd/Alt+,`），后者是全局搜索弹窗（`Cmd/Alt+P`）。安装脚本会把这两个快捷键和 `Cmd/Alt+T` 一起写进 `keys.json`。
+- Skillshare 是 `better-tabs` 工具栏上的一个按钮，打开 400px 右侧独立面板，不占用左侧标签空间。
 - session-bar 带 Windows 无 `sh` 环境回退，并允许 Magpie 等代理缺少 Anthropic 用量字段。
 - 布局状态默认不迁移；右栏宽度、展开项等会在新电脑上重新生成。
-- 使用 Herdr 0.1.19+ 的布局选项：Settings › Look 的布局卡片里可调 **Pane gaps**（Off / 4 / 8 / 12）、**Focus veil**（Off / Light / Strong）和 **Space marks**（Color / Letter）。
+- 使用 Herdr 0.1.19+ 的布局选项：Settings › Look 的布局卡片里可调 **Pane gaps**（Off / 4 / 8 / 12）和 **Focus veil**（Off / Light / Strong）。
 - 使用新的 pane `corners` 圆角卡片：全屏程序、终端底色和未聚焦 pane 的 veil 会跟随圆角裁切，而不是旧版 `radius` 的方角背景。
-- 标签栏左侧有侧栏折叠按钮：折叠成 44px 轨道，空格显示为色点或字母（Space marks），标签仍可直接切换 Space；再点一次展开并恢复品牌行、底栏和原宽度。
+- 侧栏折叠使用新版侧栏自带的能力：品牌行右侧的侧栏按钮把侧栏折成 44px 轨道，`better-sidebar` 自动切换为紧凑模式；再点一次恢复原宽度。标签栏不再有单独的折叠按钮。
+- 工具栏图标：Files/Changes 用 `better-tabs` 自带的图标，Activity/Context 用仓库自带的 `mods/kilig-icons`（两个 SVG），不依赖 Bettr 的 mod。
 
 ## 新电脑安装
 
@@ -44,9 +53,9 @@ pwsh -File .\scripts\install.ps1
 
 脚本会：
 
-1. 从 `versions.json` 中的固定 commit 下载四个上游仓库。
+1. 从 `versions.json` 中的固定 commit 下载五个上游仓库。
 2. 备份即将覆盖的同名布局、主题、mods、`keys.json` 和 session-bar hook。
-3. 安装 Kilig 及依赖，并应用四处本地补丁（Skillshare 按钮、侧栏折叠轨道、Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退）。
+3. 安装 Kilig 及依赖，并应用两处本地补丁（Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退）。
 4. 把 reporter 的 hook 命令改成本机的 `python -I <绝对路径>`，然后运行 reporter 自带的 `setup.py install`，把 Subagents / Activity / Context（以及用量条）的 hook 合并进 `~/.claude/settings.json`。
 5. 使用 Auto Title 自带的校验安装流程安装服务程序。
 6. 安装 Claude Code session-bar 插件并应用 Windows/Magpie 补丁。
@@ -82,7 +91,7 @@ pwsh -File .\scripts\install.ps1 -SkipSessionBarPlugin
 
 ## 可选功能
 
-filetree 的 Claude 文件读写高亮需要 [Bun](https://bun.sh/)。它不是布局正常工作的必要条件，安装脚本目前不会自动注册该 bridge。
+`better-sidebar` 的分支与 PR 状态需要本机 Git 和已 `gh auth login` 的 GitHub CLI；没有 `gh` 时分支仍显示，PR 显示为不可用。
 
 Bettr 的 Activity/Context 数据依赖其 reporter hooks。Bettr 上游说明 Windows 不正式支持 hooks；布局和面板仍可使用，但数据是否完整取决于代理及本机 Python 环境。
 
@@ -98,8 +107,7 @@ session-bar 插件升级后可能覆盖本仓库补丁。重新运行安装器�
 
 - `layout/kilig.json`：布局定义
 - `theme/bettr.json`：当前使用的主题快照
-- `patches/bettr-skillshare.patch`：顶部 Skillshare 图标按钮
-- `patches/bettr-sidebar-rail.patch`：标签栏侧栏折叠按钮与 44px 轨道（色点/字母）
+- `mods/kilig-icons/`：工具栏图标（Files / Changes / Activity / Context）
 - `patches/bettr-reporter-windows.patch`：Windows 下的 reporter 文件锁与 label 上限
 - `patches/session-bar-windows-magpie.patch`：Windows 与代理兼容修复
 - `scripts/install.ps1`：备份、安装、验证和切换脚本

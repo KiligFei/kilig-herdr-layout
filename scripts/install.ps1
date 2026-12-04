@@ -70,7 +70,7 @@ function Set-HookCommand {
     }
 }
 
-function Add-AutoTitleKey {
+function Set-KiligKeys {
     $path = Join-Path $ConfigRoot 'keys.json'
     if (Test-Path -LiteralPath $path) {
         $backup = Join-Path $BackupRoot 'keys.json'
@@ -84,6 +84,8 @@ function Add-AutoTitleKey {
     }
     if (-not $keys.ContainsKey('global')) { $keys.global = @{} }
     $keys.global['cmd-alt-t'] = 'mod.open:auto-title'
+    $keys.global['cmd-alt-,'] = 'mod.open:better-config'
+    $keys.global['cmd-alt-p'] = 'mod.open:better-search'
     $keys | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $path -Encoding utf8NoBOM
 }
 
@@ -99,37 +101,43 @@ try {
     $herdrMods = Get-PinnedRepo 'herdr-mods' $Versions.upstreams.herdrMods
     $skillshare = Get-PinnedRepo 'skillshare' $Versions.upstreams.skillshare
     $autoTitle = Get-PinnedRepo 'herdr-auto-title' $Versions.upstreams.autoTitle
-
-    git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-skillshare.patch')
-    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Skillshare button patch to Bettr.' }
-    git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-sidebar-rail.patch')
-    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the sidebar rail patch to Bettr.' }
+    $munzaMods = Get-PinnedRepo 'munza-herdr-mods' $Versions.upstreams.munzaMods
 
     git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-reporter-windows.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows reporter patch to Bettr.' }
 
     $bettrMods = @(
-        'bettr-usage', 'bettr-spaces', 'bettr-chrome', 'bettr-tabs',
-        'bettr-reporter', 'bettr-activity', 'bettr-context', 'bettr-pane',
-        'bettr-changes'
+        'bettr-reporter', 'bettr-activity', 'bettr-context', 'bettr-pane'
     )
     foreach ($name in $bettrMods) {
         Copy-WithBackup (Join-Path $bettr "mods\$name") (Join-Path $ModsRoot $name) "mods\$name"
     }
     Set-HookCommand -ConfigRoot $ConfigRoot
 
-    foreach ($name in @('filetree', 'file-icons')) {
-        Copy-WithBackup (Join-Path $herdrMods "filetree\mods\$name") (Join-Path $ModsRoot $name) "mods\$name"
-    }
     Copy-WithBackup (Join-Path $herdrMods 'session-bar\mods\session-bar') (Join-Path $ModsRoot 'session-bar') 'mods\session-bar'
+    Copy-WithBackup (Join-Path $munzaMods 'better-sidebar\mods\better-sidebar') (Join-Path $ModsRoot 'better-sidebar') 'mods\better-sidebar'
+    Copy-WithBackup (Join-Path $munzaMods 'better-tabs\mods\better-tabs') (Join-Path $ModsRoot 'better-tabs') 'mods\better-tabs'
+    Copy-WithBackup (Join-Path $munzaMods 'better-files\mods\better-files') (Join-Path $ModsRoot 'better-files') 'mods\better-files'
+    Copy-WithBackup (Join-Path $munzaMods 'better-changes\mods\better-changes') (Join-Path $ModsRoot 'better-changes') 'mods\better-changes'
+    Copy-WithBackup (Join-Path $munzaMods 'better-icons\mods\better-icons') (Join-Path $ModsRoot 'better-icons') 'mods\better-icons'
+    Copy-WithBackup (Join-Path $munzaMods 'better-config\mods\better-config') (Join-Path $ModsRoot 'better-config') 'mods\better-config'
+    Copy-WithBackup (Join-Path $munzaMods 'better-search\mods\better-search') (Join-Path $ModsRoot 'better-search') 'mods\better-search'
     Copy-WithBackup (Join-Path $skillshare 'herdr\skillshare-mod\mods\skillshare') (Join-Path $ModsRoot 'skillshare') 'mods\skillshare'
     Copy-WithBackup (Join-Path $autoTitle 'mod\mods\auto-title') (Join-Path $ModsRoot 'auto-title') 'mods\auto-title'
+    Copy-WithBackup (Join-Path $RepoRoot 'mods\kilig-icons') (Join-Path $ModsRoot 'kilig-icons') 'mods\kilig-icons'
 
     Copy-WithBackup (Join-Path $RepoRoot 'layout\kilig.json') (Join-Path $ConfigRoot 'layouts\kilig.json') 'layouts\kilig.json'
     Copy-WithBackup (Join-Path $RepoRoot 'theme\bettr.json') (Join-Path $ConfigRoot 'themes\bettr.json') 'themes\bettr.json'
-    Add-AutoTitleKey
+    Set-KiligKeys
 
-    $modChecks = $bettrMods + @('filetree', 'file-icons', 'session-bar', 'skillshare', 'auto-title')
+    # bettr-reporter is Python scripts for the agent hooks, not a UI mod, so it
+    # has no main.js and must not go through `herdr-app check`.
+    $modChecks = @(
+        'bettr-activity', 'bettr-context', 'bettr-pane',
+        'better-sidebar', 'better-tabs', 'better-files', 'better-changes',
+        'better-icons', 'better-config', 'better-search',
+        'session-bar', 'skillshare', 'auto-title', 'kilig-icons'
+    )
     foreach ($name in $modChecks) {
         herdr-app check (Join-Path $ModsRoot $name)
         if ($LASTEXITCODE -ne 0) { throw "Herdr validation failed for $name." }

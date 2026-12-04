@@ -15,6 +15,10 @@
     "autoTitle": {
       "url": "https://github.com/kryptamine/herdr-auto-title.git",
       "commit": "4a42ea1b8edc2c5e5259089f4ee8a1f11f8a4e37"
+    },
+    "munzaMods": {
+      "url": "https://github.com/munza/herdr-mods.git",
+      "commit": "35425e69d48523e8d90cfb7611524b0af8827e24"
     }
   }
 }

@@ -9,28 +9,38 @@
       "description": "Space between split panes.",
       "default": "8",
       "choices": [
-        { "value": "off", "label": "Off" },
-        { "value": "4", "label": "4" },
-        { "value": "8", "label": "8" },
-        { "value": "12", "label": "12" }
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        },
+        {
+          "value": "12",
+          "label": "12"
+        }
       ],
       "set": {
-        "off": {
-          "main": {
-            "content": {
-              "pane": {
-                "gap": 0,
-                "corners": null
-              }
-            }
-          }
-        },
         "4": {
           "main": {
             "content": {
               "pane": {
                 "gap": 4,
-                "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
               }
             }
           }
@@ -40,7 +50,15 @@
             "content": {
               "pane": {
                 "gap": 8,
-                "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
               }
             }
           }
@@ -50,7 +68,25 @@
             "content": {
               "pane": {
                 "gap": 12,
-                "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
+                "corners": {
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ],
+                  "outside": "chrome"
+                }
+              }
+            }
+          }
+        },
+        "off": {
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 0,
+                "corners": null
               }
             }
           }
@@ -63,9 +99,18 @@
       "description": "Fade panes that don't have the keyboard.",
       "default": "light",
       "choices": [
-        { "value": "off", "label": "Off" },
-        { "value": "light", "label": "Light" },
-        { "value": "strong", "label": "Strong" }
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "light",
+          "label": "Light"
+        },
+        {
+          "value": "strong",
+          "label": "Strong"
+        }
       ],
       "set": {
         "off": {
@@ -96,22 +141,6 @@
           }
         }
       }
-    },
-    "space_marks": {
-      "kind": "choice",
-      "label": "Space marks",
-      "description": "How spaces look in the folded sidebar.",
-      "default": "color",
-      "choices": [
-        {
-          "value": "color",
-          "label": "Color"
-        },
-        {
-          "value": "letter",
-          "label": "Letter"
-        }
-      ]
     }
   },
   "children": [
@@ -123,49 +152,35 @@
           "id": "brand",
           "type": "block",
           "content": {
-            "mod": "bettr-chrome"
+            "mod": "workspace-chrome"
           },
           "size": {
-            "px": 41
+            "px": 46
           },
           "window_drag": true
         },
         {
-          "id": "spaces",
+          "id": "sidebar-lists",
           "type": "block",
           "content": {
-            "mod": "bettr-spaces"
-          },
-          "size": {
-            "weight": 1
-          },
-          "min": 90
-        },
-        {
-          "id": "usage-limits",
-          "type": "block",
-          "content": {
-            "mod": "bettr-usage",
+            "mod": "better-sidebar",
             "props": {
-              "autoSize": "usage-limits"
+              "view": "lists"
             }
           },
-          "size": {
-            "px": 60
-          },
-          "hidden": true
+          "min": 90
         },
         {
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "bettr-chrome",
+            "mod": "better-sidebar",
             "props": {
-              "footer": true
+              "view": "footer"
             }
           },
           "size": {
-            "px": 41
+            "px": 37
           }
         }
       ],
@@ -188,17 +203,99 @@
             {
               "id": "tabs",
               "type": "block",
-              "content": {
-                "mod": "bettr-tabs"
-              },
+              "window_drag": true,
               "size": {
                 "weight": 1
               },
-              "window_drag": true
+              "content": {
+                "mod": "better-tabs",
+                "props": {
+                  "rememberPanels": {
+                    "container": "panel",
+                    "stack": "panel-body"
+                  },
+                  "buttons": [
+                    {
+                      "id": "files",
+                      "label": "Files",
+                      "icon": "file",
+                      "group": "panels",
+                      "action": {
+                        "type": "panel",
+                        "container": "panel",
+                        "stack": "panel-body",
+                        "target": "files"
+                      }
+                    },
+                    {
+                      "id": "changes",
+                      "label": "Changes",
+                      "icon": "changes",
+                      "group": "panels",
+                      "action": {
+                        "type": "panel",
+                        "container": "panel",
+                        "stack": "panel-body",
+                        "target": "changes"
+                      }
+                    },
+                    {
+                      "id": "activity",
+                      "label": "Activity",
+                      "icon": "mods/kilig-icons/icons/activity.svg",
+                      "group": "panels",
+                      "action": {
+                        "type": "panel",
+                        "container": "panel",
+                        "stack": "panel-body",
+                        "target": "activity"
+                      }
+                    },
+                    {
+                      "id": "context",
+                      "label": "Context",
+                      "icon": "mods/kilig-icons/icons/gauge.svg",
+                      "group": "panels",
+                      "action": {
+                        "type": "panel",
+                        "container": "panel",
+                        "stack": "panel-body",
+                        "target": "context"
+                      }
+                    },
+                    {
+                      "id": "skillshare",
+                      "label": "Skillshare",
+                      "icon": "mods/skillshare/mark.svg",
+                      "group": "panels",
+                      "action": {
+                        "type": "command",
+                        "name": "layout.toggle",
+                        "args": {
+                          "id": "skillshare-panel"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "id": "panel-toggle",
+              "type": "block",
+              "size": {
+                "px": 36
+              },
+              "content": {
+                "mod": "better-sidebar",
+                "props": {
+                  "view": "panel-toggle"
+                }
+              }
             }
           ],
           "size": {
-            "px": 41
+            "px": 42
           }
         },
         {
@@ -229,7 +326,15 @@
                     "width": 1,
                     "color": "accent"
                   },
-                  "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" },
+                  "corners": {
+                    "radii": [
+                      11,
+                      11,
+                      11,
+                      11
+                    ],
+                    "outside": "chrome"
+                  },
                   "veil": 0.15,
                   "gap": 8,
                   "lone": true
@@ -242,108 +347,68 @@
               "children": [
                 {
                   "id": "panel-body",
-                  "type": "row",
+                  "type": "stack",
+                  "active": "changes",
                   "children": [
                     {
                       "id": "files",
                       "type": "block",
-                      "content": {
-                        "mod": "filetree",
-                        "props": {
-                          "layoutFramed": true
-                        }
-                      },
-                      "size": {
-                        "weight": 1
-                      },
-                      "hidden": true,
                       "background": "background",
                       "border": {
                         "width": 1,
                         "color": "border"
                       },
-                      "radius": 10
+                      "radius": 10,
+                      "content": {
+                        "mod": "better-files"
+                      }
                     },
                     {
                       "id": "changes",
-                      "type": "column",
-                      "children": [
-                        {
-                          "id": "changes-main",
-                          "type": "block",
-                          "content": {
-                            "mod": "bettr-changes",
-                            "props": {
-                              "layoutFramed": true
-                            }
-                          },
-                          "size": {
-                            "weight": 1
-                          },
-                          "min": 120,
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "border"
-                          },
-                          "radius": 10
-                        },
-                        {
-                          "id": "changes-worktrees",
-                          "type": "block",
-                          "content": {
-                            "mod": "bettr-changes",
-                            "props": {
-                              "section": "worktrees",
-                              "autoSize": "changes-worktrees",
-                              "layoutFramed": true
-                            }
-                          },
-                          "size": {
-                            "px": 37
-                          },
-                          "min": 37,
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "border"
-                          },
-                          "radius": 10
-                        }
-                      ],
-                      "size": {
-                        "weight": 1
+                      "type": "block",
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
                       },
-                      "hidden": true,
-                      "gap": 8
+                      "radius": 10,
+                      "content": {
+                        "mod": "better-changes"
+                      }
                     },
                     {
                       "id": "activity",
-                      "type": "block",
+                      "background": "background",
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "radius": 10,
                       "content": {
                         "mod": "bettr-activity",
                         "props": {
                           "layoutFramed": true
                         }
                       },
-                      "size": {
-                        "weight": 1
-                      },
-                      "hidden": true,
-                      "background": "background",
-                      "border": {
-                        "width": 1,
-                        "color": "border"
-                      },
-                      "radius": 10
+                      "type": "block"
                     },
                     {
                       "id": "context",
                       "type": "column",
+                      "gap": 8,
                       "children": [
                         {
                           "id": "context-main",
-                          "type": "block",
+                          "background": "background",
+                          "border": {
+                            "width": 1,
+                            "color": "border"
+                          },
+                          "radius": 10,
+                          "size": {
+                            "weight": 1
+                          },
+                          "min": 120,
                           "content": {
                             "mod": "bettr-context",
                             "props": {
@@ -351,20 +416,20 @@
                               "layoutFramed": true
                             }
                           },
-                          "size": {
-                            "weight": 1
-                          },
-                          "min": 120,
+                          "type": "block"
+                        },
+                        {
+                          "id": "context-cache",
                           "background": "background",
                           "border": {
                             "width": 1,
                             "color": "border"
                           },
-                          "radius": 10
-                        },
-                        {
-                          "id": "context-cache",
-                          "type": "block",
+                          "radius": 10,
+                          "size": {
+                            "px": 37
+                          },
+                          "min": 37,
                           "content": {
                             "mod": "bettr-context",
                             "props": {
@@ -373,26 +438,11 @@
                               "layoutFramed": true
                             }
                           },
-                          "size": {
-                            "px": 37
-                          },
-                          "min": 37,
-                          "background": "background",
-                          "border": {
-                            "width": 1,
-                            "color": "border"
-                          },
-                          "radius": 10
+                          "type": "block"
                         }
-                      ],
-                      "size": {
-                        "weight": 1
-                      },
-                      "hidden": true,
-                      "gap": 8
+                      ]
                     }
-                  ],
-                  "gap": 8
+                  ]
                 }
               ],
               "size": {
