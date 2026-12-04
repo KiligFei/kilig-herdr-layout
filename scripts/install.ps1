@@ -83,9 +83,12 @@ function Set-KiligKeys {
         @{}
     }
     if (-not $keys.ContainsKey('global')) { $keys.global = @{} }
-    $keys.global['cmd-alt-t'] = 'mod.open:auto-title'
-    $keys.global['cmd-alt-,'] = 'mod.open:better-config'
-    $keys.global['cmd-alt-p'] = 'mod.open:better-search'
+    # cmd is Ctrl on Windows, and Ctrl+Alt is AltGr there, so upstream's Cmd+Alt+…
+    # shortcuts never reach Herdr; use plain Ctrl+Shift chords instead.
+    foreach ($stale in @('cmd-alt-t', 'cmd-alt-,', 'cmd-alt-p')) { $keys.global.Remove($stale) }
+    $keys.global['ctrl-shift-a'] = 'mod.open:auto-title'
+    $keys.global['ctrl-shift-i'] = 'mod.open:better-config'
+    $keys.global['ctrl-shift-s'] = 'mod.open:better-search'
     $keys | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $path -Encoding utf8NoBOM
 }
 

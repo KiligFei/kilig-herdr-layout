@@ -12,10 +12,10 @@
 | Files 面板 | [munza/herdr-mods · better-files](https://github.com/munza/herdr-mods/tree/main/better-files) | 文件树、文件内语法着色、编辑器打开 |
 | 文件图标 | [munza/herdr-mods · better-icons](https://github.com/munza/herdr-mods/tree/main/better-icons) | VS Code Material Icon Theme 彩色图标，被 better-files / better-changes 自动读取 |
 | Changes 面板 | [munza/herdr-mods · better-changes](https://github.com/munza/herdr-mods/tree/main/better-changes) | Git 变化列表、diff、提交框 |
-| Mod 设置、全局搜索 | [munza/herdr-mods · better-config](https://github.com/munza/herdr-mods/tree/main/better-config) / [better-search](https://github.com/munza/herdr-mods/tree/main/better-search) | 侧栏底栏的 Mod settings 对话框；`Cmd/Alt+P` 搜索标签、agent、空间、文件、命令、PR/issue |
+| Mod 设置、全局搜索 | [munza/herdr-mods · better-config](https://github.com/munza/herdr-mods/tree/main/better-config) / [better-search](https://github.com/munza/herdr-mods/tree/main/better-search) | 侧栏底栏的 Mod settings 对话框；`Ctrl+Shift+S` 搜索标签、agent、空间、文件、命令、PR/issue |
 | 底部状态栏 | [cybertron288/herdr-mods](https://github.com/cybertron288/herdr-mods/tree/main/session-bar) | 分支、模型、effort、上下文与用量信息 |
 | Skillshare | [runkids/skillshare](https://github.com/runkids/skillshare/tree/main/herdr/skillshare-mod) | 独立右侧面板 |
-| Auto Title | [kryptamine/herdr-auto-title](https://github.com/kryptamine/herdr-auto-title/tree/main/mod) | 自动生成标签标题，`Cmd/Alt+T` 打开设置 |
+| Auto Title | [kryptamine/herdr-auto-title](https://github.com/kryptamine/herdr-auto-title/tree/main/mod) | 自动生成标签标题，`Ctrl+Shift+A` 打开设置 |
 
 Kilig 的本地定制：
 
@@ -23,7 +23,7 @@ Kilig 的本地定制：
 - 顶部改用 Estro 的 `better-tabs`（42px），右侧是 `better-sidebar` 的 `panel-toggle`（36px），点击收起或展开 368px 右栏。
 - 右侧面板是一个 `stack`：Files（`better-files`）、Changes（`better-changes`）、Activity、Context（+ cache）；每个空间通过 `rememberPanels` 记住上次打开的面板。
 - Files、Changes 和文件图标使用 Estro 的 `better-files` / `better-changes` / `better-icons`；Activity/Context 仍使用 Bettr。
-- `better-config` 和 `better-search` 不占布局位置：前者是侧栏底栏的 Mod settings 对话框（`Cmd/Alt+,`），后者是全局搜索弹窗（`Cmd/Alt+P`）。安装脚本会把这两个快捷键和 `Cmd/Alt+T` 一起写进 `keys.json`。
+- `better-config` 和 `better-search` 不占布局位置：前者是侧栏底栏的 Mod settings 对话框（`Ctrl+Shift+I`），后者是全局搜索弹窗（`Ctrl+Shift+S`）。安装脚本会把这两个快捷键和 Auto Title 的 `Ctrl+Shift+A` 一起写进 `keys.json`。上游默认的 `Cmd+Alt+…` 不用：`cmd` 在 Windows 上就是 Ctrl，而 Ctrl+Alt 会被系统当成 AltGr，按键根本到不了 Herdr。
 - Skillshare 是 `better-tabs` 工具栏上的一个按钮，打开 400px 右侧独立面板，不占用左侧标签空间。
 - session-bar 带 Windows 无 `sh` 环境回退，并允许 Magpie 等代理缺少 Anthropic 用量字段。
 - 布局状态默认不迁移；右栏宽度、展开项等会在新电脑上重新生成。
