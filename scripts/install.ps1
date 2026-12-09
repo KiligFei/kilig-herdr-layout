@@ -109,6 +109,9 @@ try {
     git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-reporter-windows.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows reporter patch to Bettr.' }
 
+    git -C $munzaMods apply (Join-Path $RepoRoot 'patches\better-sidebar-rail.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the folded rail patch to better-sidebar.' }
+
     $bettrMods = @(
         'bettr-reporter', 'bettr-activity', 'bettr-context', 'bettr-pane'
     )

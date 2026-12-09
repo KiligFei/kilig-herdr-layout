@@ -30,6 +30,7 @@ Kilig 的本地定制：
 - 使用 Herdr 0.1.19+ 的布局选项：Settings › Look 的布局卡片里可调 **Pane gaps**（Off / 4 / 8 / 12）和 **Focus veil**（Off / Light / Strong）。
 - 使用新的 pane `corners` 圆角卡片：全屏程序、终端底色和未聚焦 pane 的 veil 会跟随圆角裁切，而不是旧版 `radius` 的方角背景。
 - 侧栏折叠使用新版侧栏自带的能力：品牌行右侧的侧栏按钮把侧栏折成 44px 轨道，`better-sidebar` 自动切换为紧凑模式；再点一次恢复原宽度。标签栏不再有单独的折叠按钮。
+- 折叠后的 44px 轨道用本地补丁重画：空间是展开列表里同一个彩色字母方块（右下角小圆点表示状态），agent 用程序图标或编号，两块内容在同一个滚动区里从上往下排；底栏只留设置和 Mod settings 两个 20px 图标。`patches/better-sidebar-rail.patch` 覆盖了上游的数字行、50/50 分栏和铺满整行的底栏。
 - 工具栏图标：Files/Changes 用 `better-tabs` 自带的图标，Activity/Context 用仓库自带的 `mods/kilig-icons`（两个 SVG），不依赖 Bettr 的 mod。
 - Auto Title 没有设置界面（弹窗只负责安装/更新服务），配置在 `~/.config/herdr-auto-title/config.env`：开启 Nerd Font 图标、agent 状态符号，并且标签不显示分支名。服务只在启动时读一次该文件，改完用 `herdr-auto-title.exe desktop install` 重启。图标要求 `settings.json` 的 `ui_font` 是 Nerd Font（本机用 `JetBrainsMono NF`，否则图标显示成方框）。
 
@@ -56,7 +57,7 @@ pwsh -File .\scripts\install.ps1
 
 1. 从 `versions.json` 中的固定 commit 下载五个上游仓库。
 2. 备份即将覆盖的同名布局、主题、mods、`keys.json` 和 session-bar hook。
-3. 安装 Kilig 及依赖，并应用两处本地补丁（Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退）。
+3. 安装 Kilig 及依赖，并应用三处本地补丁（Bettr reporter 的 Windows 支持、session-bar 的 Windows/Magpie 回退、better-sidebar 的折叠轨道）。
 4. 把 reporter 的 hook 命令改成本机的 `python -I <绝对路径>`，然后运行 reporter 自带的 `setup.py install`，把 Subagents / Activity / Context（以及用量条）的 hook 合并进 `~/.claude/settings.json`。
 5. 使用 Auto Title 自带的校验安装流程安装服务程序，并把 `config/auto-title.env` 复制成 `~/.config/herdr-auto-title/config.env`（已存在则不覆盖）。
 6. 安装 Claude Code session-bar 插件并应用 Windows/Magpie 补丁。
@@ -111,6 +112,7 @@ session-bar 插件升级后可能覆盖本仓库补丁。重新运行安装器�
 - `mods/kilig-icons/`：工具栏图标（Files / Changes / Activity / Context）
 - `patches/bettr-reporter-windows.patch`：Windows 下的 reporter 文件锁与 label 上限
 - `patches/session-bar-windows-magpie.patch`：Windows 与代理兼容修复
+- `patches/better-sidebar-rail.patch`：折叠侧栏的 44px 轨道（彩色空间标记、agent 图标、单列滚动、紧凑底栏）
 - `scripts/install.ps1`：备份、安装、验证和切换脚本
 - `config/auto-title.env`：Auto Title 的 `config.env` 模板（首次安装时复制到 `~/.config/herdr-auto-title/`）
 - `versions.json`：固定上游版本

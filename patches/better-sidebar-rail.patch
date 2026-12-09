@@ -1,0 +1,321 @@
+diff --git a/better-sidebar/mods/better-sidebar/views/agents.js b/better-sidebar/mods/better-sidebar/views/agents.js
+index bfce75b..675d243 100644
+--- a/better-sidebar/mods/better-sidebar/views/agents.js
++++ b/better-sidebar/mods/better-sidebar/views/agents.js
+@@ -608,39 +608,59 @@ export class Agents {
+   }
+ 
+   agentWithSubs(a, i, view, t) {
+-    if (view.collapsed) return [this.railRow(a, i, t)];
++    if (view.collapsed) return [this.railRow(a, i, view, t)];
+     const subs = this.tree(view.all, a.address, [], view.childrenByParent);
+     const row = this.agentRow(a, subs, view, t);
+     if (this.folded.has(a.address)) return [row];
+     return [row, ...subs.map((s) => this.subRow(t, s, view.shown, view.byPriority))];
+   }
+ 
+-  railRow(a, i, t) {
++  // The rail rows on their own, so the lists view can scroll spaces and agents
++  // as one column.
++  railRows(view, t) {
++    const rail = { ...view, collapsed: true };
++    setAgentOrder(rail.list.map((a) => a.address));
++    return rail.list.flatMap((a, i) => this.agentWithSubs(a, i, rail, t));
++  }
++
++  // Folded: the agent's program (or its number), its state, in a 32px cell.
++  railRow(a, i, view, t) {
++    const pic = icon(a.program, 15, a.focused ? t.foreground : t.muted);
++    const space = view.sp.find((s) => s.id === a.space)?.name;
++    const name = view.label(a) || a.title || a.program?.name || a.address;
+     return h_flex()
+-      .id(`ag-${a.address}`)
+-      .h(26)
+-      .px(8)
+       .flex_none()
+-      .items_center()
+-      .gap(4)
+-      .hover((s) => s.bg(t.hover))
+-      .on_click(() => run("pane.focus", { pane: a.pane }))
+-      .child(
+-        div()
+-          .flex_1()
+-          .min_w(0)
+-          .whitespace_nowrap()
+-          .text_right()
+-          .text_color(t.muted)
+-          .child(String(i + 1)),
+-      )
++      .justify_center()
+       .child(
+         h_flex()
+-          .w(14)
++          .id(`ag-${a.address}`)
++          .w(32)
++          .h(26)
+           .flex_none()
+-          .items_center()
+           .justify_center()
+-          .child(this.status(t, a, true)),
++          .items_center()
++          .gap(2)
++          .rounded(6)
++          .when(a.focused, (el) => el.bg(t.selected))
++          .when(!a.focused, (el) => el.hover((s) => s.bg(t.hover)))
++          .tooltip(space ? `${space} · ${name}` : name)
++          .on_click(() => run("pane.focus", { pane: a.pane }))
++          .child(
++            pic ??
++              div()
++                .flex_none()
++                .text_size(TEXT.small)
++                .text_color(a.focused ? t.foreground : t.muted)
++                .child(String(i + 1)),
++          )
++          .child(
++            h_flex()
++              .w(14)
++              .flex_none()
++              .items_center()
++              .justify_center()
++              .child(this.status(t, a, true)),
++          ),
+       );
+   }
+ 
+diff --git a/better-sidebar/mods/better-sidebar/views/footer.js b/better-sidebar/mods/better-sidebar/views/footer.js
+index 9d5b925..6312ca0 100644
+--- a/better-sidebar/mods/better-sidebar/views/footer.js
++++ b/better-sidebar/mods/better-sidebar/views/footer.js
+@@ -3,8 +3,12 @@
+ // opens Better Config, and shows only when that mod is installed.
+ import { div } from "gpui-kit";
+ import { h_flex } from "gpui-base";
+-import { theme, run, updates, readTextFile, appHome } from "herdr";
++import { theme, run, updates, readTextFile, appHome, layout } from "herdr";
+ import { Icon, SIZE } from "./ui.js";
++import { findNode } from "./find-node.js";
++
++// The same fold test the lists use: below this width the sidebar is a rail.
++const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+ 
+ export class Footer {
+   init(_given, cx) {
+@@ -36,9 +40,63 @@ export class Footer {
+       .children(icons);
+   }
+ 
++  // In the rail there is no room for a label or a second icon per button: a 20px
++  // square, centered, is the whole footer.
++  railButton(id, label, action, t, iconName, dot = false) {
++    return h_flex()
++      .id(id)
++      .relative()
++      .size(20)
++      .flex_none()
++      .justify_center()
++      .items_center()
++      .rounded(5)
++      .text_color(t.muted)
++      .cursor_pointer()
++      .hover((s) => s.bg(t.hover).text_color(t.foreground))
++      .accessibility_label(label)
++      .tooltip(label)
++      .on_click(action)
++      .child(Icon(iconName, 13))
++      .when(dot, (el) =>
++        el.child(div().absolute().right(2).top(2).size(5).rounded_full().bg(t.accent)),
++      );
++  }
++
+   render() {
+     const t = theme();
+     const updateDot = updates().app.ready ? [div().size(6).rounded_full().bg(t.accent)] : [];
++    if (narrow())
++      return h_flex()
++        .id("sidebar-footer")
++        .size_full()
++        .justify_center()
++        .items_center()
++        .gap(2)
++        .bg(t.chrome)
++        .border_t(1)
++        .border_color(t.border)
++        .child(
++          this.railButton(
++            "settings",
++            "Settings",
++            () => run("app.settings"),
++            t,
++            "settings",
++            updates().app.ready,
++          ),
++        )
++        .when(this.hasConfig, (el) =>
++          el.child(
++            this.railButton(
++              "mod-settings",
++              "Mod settings",
++              () => run("mod.open", { name: "better-config" }),
++              t,
++              "sliders",
++            ),
++          ),
++        );
+     return h_flex()
+       .id("sidebar-footer")
+       .size_full()
+diff --git a/better-sidebar/mods/better-sidebar/views/lists.js b/better-sidebar/mods/better-sidebar/views/lists.js
+index 8635c3b..64fb4d3 100644
+--- a/better-sidebar/mods/better-sidebar/views/lists.js
++++ b/better-sidebar/mods/better-sidebar/views/lists.js
+@@ -1,6 +1,7 @@
+ // Spaces and agents in one block. Combined (the default): tabs for Spaces, with
+ // each space's tabs and agents under it, and Agents. With `combined: false` in the settings: the
+ // two lists one above the other, as two blocks of this mod would draw them.
++import { div } from "gpui-kit";
+ import { v_flex, h_flex } from "gpui-base";
+ import { focused, theme, setAgentOrder } from "herdr";
+ import { Spaces } from "./spaces.js";
+@@ -38,15 +39,36 @@ export class Lists {
+     this.spaces.under = null;
+     this.spaces.quiet = null;
+     this.spaces.above = null;
+-    // The rail has no room for tabs: both lists, as numbers.
+-    if (!this.spaces.settings.combined || collapsed)
++    this.spaces.railAfter = null;
++    // The rail has no room for tabs: spaces and their agents as one scrolling column,
++    // so a row never floats alone in the middle of the window.
++    if (collapsed) {
++      const view = this.agents.readView();
++      this.spaces.railAfter = () => [
++        h_flex()
++          .flex_none()
++          .px(6)
++          .py(5)
++          .child(div().h(1).bg(t.border)),
++        ...this.agents.railRows(view, t),
++      ];
++      return root.child(
++        v_flex()
++          .flex_1()
++          .min_h(0)
++          .child(this.spaces.header(t, true))
++          .child(this.spaces.body(t, true)),
++      );
++    }
++    // Two lists one above the other, as two blocks of this mod would draw them.
++    if (!this.spaces.settings.combined)
+       return root
+         .child(
+           v_flex()
+             .flex_1()
+             .min_h(0)
+-            .child(this.spaces.header(t, collapsed))
+-            .child(this.spaces.body(t, collapsed)),
++            .child(this.spaces.header(t, false))
++            .child(this.spaces.body(t, false)),
+         )
+         .child(v_flex().flex_1().min_h(0).child(this.agents.render()));
+ 
+diff --git a/better-sidebar/mods/better-sidebar/views/spaces.js b/better-sidebar/mods/better-sidebar/views/spaces.js
+index b443b96..1778b17 100644
+--- a/better-sidebar/mods/better-sidebar/views/spaces.js
++++ b/better-sidebar/mods/better-sidebar/views/spaces.js
+@@ -1066,24 +1066,41 @@ export class Spaces {
+       .child([...w.name][0]?.toUpperCase() ?? "?");
+   }
+ 
+-  compact({ w, i }, t) {
+-    const badge = this.prBadge(w, t, true);
++  // Folded, a space is its avatar (the same colored square as the open list),
++  // its state, and nothing else: a fixed 32px cell centered in the rail.
++  compact({ w }, t) {
+     return h_flex()
+-      .id(`space-${w.id}`)
+-      .h(26)
+       .flex_none()
+       .justify_center()
+-      .gap(4)
+-      .when(w.active, (el) => el.bg(t.raised))
+-      .hover((s) => s.bg(t.hover))
+-      .on_click(() => run("space.select", { id: w.id }))
+       .child(
+-        div()
+-          .text_color(w.active ? t.foreground : t.muted)
+-          .child(String(i + 1)),
+-      )
+-      .when(Boolean(badge), (el) => el.child(badge))
+-      .when(!badge, (el) => el.child(div().text_color(tone(t, w.status)).child(glyph(w.status))));
++        h_flex()
++          .id(`space-${w.id}`)
++          .relative()
++          .w(32)
++          .h(26)
++          .flex_none()
++          .justify_center()
++          .items_center()
++          .rounded(6)
++          .when(w.active, (el) => el.bg(t.selected))
++          .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
++          .tooltip(w.name)
++          .on_click(() => run("space.select", { id: w.id }))
++          .on_mouse_down("right", () => this.menu(w))
++          .child(this.avatar(w, t))
++          // The state as a dot on the avatar's corner, not a second mark in the cell.
++          .child(
++            div()
++              .absolute()
++              .right(5)
++              .bottom(5)
++              .size(6)
++              .rounded_full()
++              .bg(tone(t, w.status))
++              .border(1)
++              .border_color(w.active ? t.selected : t.chrome),
++          ),
++      );
+   }
+ 
+   // Share avatar colors with Herdr's own space menus. Do this during data
+@@ -1240,10 +1257,11 @@ export class Spaces {
+   header(t, collapsed) {
+     return h_flex()
+       .h(31)
+-      .pl(16)
+-      .pr(10)
++      .pl(collapsed ? 0 : 16)
++      .pr(collapsed ? 0 : 10)
+       .items_center()
+-      .justify_between()
++      .when(collapsed, (el) => el.justify_center())
++      .when(!collapsed, (el) => el.justify_between())
+       .text_size(TEXT.label)
+       .text_color(t.dim)
+       .when(!collapsed, (el) => el.child("Spaces"))
+@@ -1251,16 +1269,21 @@ export class Spaces {
+   }
+ 
+   renderBody(t, collapsed) {
+-    const rows = [...(this.above?.() ?? []), ...this.grouped(t, collapsed)];
++    const rows = [
++      ...(this.above?.() ?? []),
++      ...this.grouped(t, collapsed),
++      // Folded, the rail is one scroll: the agents follow the spaces here.
++      ...(collapsed ? (this.railAfter?.() ?? []) : []),
++    ];
+     this.revealShown(rows);
+     return v_flex()
+       .id("spaces-list")
+       .flex_1()
+       .min_h(0)
+-      .px(8)
+-      .pb(14)
++      .px(collapsed ? 4 : 8)
++      .pb(collapsed ? 6 : 14)
+       .overflow_y_scrollbar()
+-      .mode("always")
++      .mode(collapsed ? "scrolling" : "always")
+       .on_mouse_down("left", () => {
+         this.clickedAt = Date.now();
+       })
