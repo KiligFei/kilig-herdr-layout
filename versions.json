@@ -19,6 +19,10 @@
     "munzaMods": {
       "url": "https://github.com/munza/herdr-mods.git",
       "commit": "35425e69d48523e8d90cfb7611524b0af8827e24"
+    },
+    "herdrDeck": {
+      "url": "https://github.com/AlphaNoxLuna/herdr-deck.git",
+      "commit": "7f23935870a36d6ea81a5a44eb02a24fa5f22e6b"
     }
   }
 }

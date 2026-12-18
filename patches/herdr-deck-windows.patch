@@ -1,0 +1,703 @@
+diff --git a/herdr/mods/deck/agent.js b/herdr/mods/deck/agent.js
+index 003796a..d508027 100644
+--- a/herdr/mods/deck/agent.js
++++ b/herdr/mods/deck/agent.js
+@@ -313,7 +313,6 @@ export class Agent {
+       blocks.push(card(t, c.n, c.title, null, c.body))
+     }
+     if (kids.length) blocks.push(this.helpersCard(t, next(), kids))
+-    blocks.push(this.accountCard(t, next(), a, now))
+     return blocks.filter(Boolean)
+   }
+ 
+diff --git a/herdr/mods/deck/continue.js b/herdr/mods/deck/continue.js
+index acb772c..04b9830 100644
+--- a/herdr/mods/deck/continue.js
++++ b/herdr/mods/deck/continue.js
+@@ -7,6 +7,7 @@ import { h_flex, v_flex, Textarea } from 'gpui-base'
+ import { exec, hc, run, knownAgents, notify, shared, setShared, checking, writeTextFile } from 'herdr'
+ import { MONO, label, mono, note, seg, tile, programForAgent, agentEntriesConfig, icon, tr, Field } from './ui.js'
+ import { usageEntry } from './data.js'
++import { shExec, execTool, posixPath } from './shell.js'
+ import { enabledMenuAgents } from './lib/entries.js'
+ import { MODES_KEY, readModes } from './lib/modes.js'
+ import { GIT_SNAPSHOT_SH } from './lib/collect.js'
+@@ -37,19 +38,19 @@ const busy = (a) => a.status === 'working' || a.status === 'blocked'
+ const makeHandoffId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+ 
+ async function writeArchiveFile(file, text, machine) {
+-  const prep = await exec('sh', ['-c', PRUNE_ARCHIVE_SH, 'deck', HANDOFF_ARCHIVE_DIR, String(ARCHIVE_TTL_HOURS)], { on: machine, timeout: 10_000 })
++  const prep = await shExec(PRUNE_ARCHIVE_SH, [posixPath(HANDOFF_ARCHIVE_DIR), String(ARCHIVE_TTL_HOURS)], { on: machine, timeout: 10_000 })
+   if (prep.code !== 0) throw new Error(prep.stderr.trim() || 'archive dir init failed')
+   if (!machine) {
+     await writeTextFile(file, text, null)
+     return file
+   }
+-  const init = await exec('sh', ['-c', ': > "$1"', 'deck', file], { on: machine, timeout: 10_000 })
++  const init = await shExec(': > "$1"', [posixPath(file)], { on: machine, timeout: 10_000 })
+   if (init.code !== 0) throw new Error(init.stderr.trim() || 'init failed')
+   for (let i = 0; i < text.length;) {
+     // Never end a piece between the two halves of a surrogate pair (an emoji), or both halves break.
+     let end = Math.min(i + CHUNK_CHARS, text.length)
+     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
+-    const r = await exec('sh', ['-c', 'printf "%s" "$2" >> "$1"', 'deck', file, text.slice(i, end)], { on: machine, timeout: 10_000 })
++    const r = await shExec('printf "%s" "$2" >> "$1"', [posixPath(file), text.slice(i, end)], { on: machine, timeout: 10_000 })
+     if (r.code !== 0) throw new Error(r.stderr.trim() || 'write failed')
+     i = end
+   }
+@@ -149,15 +150,15 @@ export class ContinueCard {
+     cx.spawn(async (cx) => {
+       try {
+         const snapTask = a.cwd
+-          ? exec('sh', ['-c', GIT_SNAPSHOT_SH, 'deck', a.cwd], { on: a.machine, timeout: 10_000 }).catch(() => null)
++          ? shExec(GIT_SNAPSHOT_SH, [posixPath(a.cwd)], { on: a.machine, timeout: 10_000 }).catch(() => null)
+           : Promise.resolve(null)
+         const logTask = (async () => {
+           if (entry?.file && (a.kind === 'claude' || a.kind === 'codex' || a.kind === 'antigravity')) {
+-            const r = await exec('tail', ['-c', String(LOG_TAIL), entry.file], { on: a.machine, timeout: 20_000 })
++            const r = await execTool('tail', ['-c', String(LOG_TAIL), entry.file], { on: a.machine, timeout: 20_000 })
+             if (r.code !== 0) throw new Error(r.stderr.trim() || tr("Can't read its log"))
+             let parsed = parseSessionLog(a.kind, r.stdout)
+             if (entry.size > LOG_TAIL && !parsed.hasBoundary) {
+-              const h = await exec('head', ['-c', String(LOG_HEAD), entry.file], { on: a.machine, timeout: 10_000 }).catch(() => null)
++              const h = await execTool('head', ['-c', String(LOG_HEAD), entry.file], { on: a.machine, timeout: 10_000 }).catch(() => null)
+               if (h?.code === 0 && h.stdout) parsed = parseSessionLog(a.kind, r.stdout, h.stdout)
+             }
+             const items = parsed.items
+diff --git a/herdr/mods/deck/data.js b/herdr/mods/deck/data.js
+index cb83e39..a7b0c38 100644
+--- a/herdr/mods/deck/data.js
++++ b/herdr/mods/deck/data.js
+@@ -16,6 +16,7 @@ import {
+ import { machineOf } from './lib/format.js'
+ import { resolveEntryProtocol } from './lib/entries.js'
+ import { agentEntriesConfig, tr } from './ui.js'
++import { shExec, msysToWin, isWindows } from './shell.js'
+ 
+ // Kept on globalThis so it outlives a reload of this module, and set up on first use rather than
+ // at the top level: a broken save runs its top-level code but keeps the old build (AGENTS.md).
+@@ -131,7 +132,7 @@ function enableStatusLine(cx, kind, machine, cfg = '') {
+   cx.spawn(async (cx) => {
+     let error = null
+     try {
+-      const wr = await exec('sh', ['-c', script, 'deck', ...args], { on: machine, timeout: 15_000 })
++      const wr = await shExec(script, args, { on: machine, timeout: 15_000 })
+       if (wr.code !== 0) {
+         const msg = wr.stderr.trim()
+         if (msg.includes('ERR:invalid_json')) error = tr('settings.json has invalid JSON; fix it first.')
+@@ -258,8 +259,13 @@ function loadUsage(cx, a) {
+       const proc = await program(a)
+       const cwd = proc?.cwd || a.cwd
+       const pid = proc?.pid ?? a.pid
+-      const r = await exec('sh', ['-c', USAGE_SH, 'deck', a.kind, cwd, pid ? String(pid) : '', prev?.size ? String(prev.size) : '', awk], { on: a.machine, timeout: 30_000 })
++      const r = await shExec(USAGE_SH, [a.kind, cwd, pid ? String(pid) : '', prev?.size ? String(prev.size) : '', awk], { on: a.machine, timeout: 30_000 })
+       const out = parseUsageOutput(r.stdout)
++      // Git Bash prints MSYS paths ("/c/Users/…"); show and keep them as Windows paths on this computer.
++      if (isWindows() && !a.machine) {
++        if (out.cfg) out.cfg = msysToWin(out.cfg)
++        if (out.file) out.file = msysToWin(out.file)
++      }
+       const hb = out.heartbeat ?? prev?.heartbeat ?? null
+       const next = {
+         kind: a.kind, at: Date.now(), inflight: 0,
+@@ -334,7 +340,7 @@ async function refreshMachine(machine, extraCfgs = []) {
+   for (const c of extraCfgs) if (c) cfgs.add(c)
+   for (const a of agentList()) if (a.kind === 'claude' && key(a.machine) === h && entryOf(a)?.cfg) cfgs.add(entryOf(a).cfg)
+   try {
+-    const r = await exec('sh', ['-c', ACCOUNT_SH, 'deck', ...cfgs], { on: machine, timeout: 20_000 })
++    const r = await shExec(ACCOUNT_SH, [...cfgs], { on: machine, timeout: 20_000 })
+     if (store().machineGen.get(h) === gen) {
+       store().machines.set(h, { at: Date.now(), inflight: 0, accounts: parseAccountOutput(r.stdout), error: null })
+     }
+diff --git a/herdr/mods/deck/entries.js b/herdr/mods/deck/entries.js
+index 5ff9933..7ba2dea 100644
+--- a/herdr/mods/deck/entries.js
++++ b/herdr/mods/deck/entries.js
+@@ -5,6 +5,7 @@ import { h_flex, v_flex, Input } from 'gpui-base'
+ import { machines, spaces, knownAgents, shared, setShared, pickFiles, exec, appHome, notify, window, checking } from 'herdr'
+ import { MONO, icon, iconButton, label, mono, seg, tile, iconSpecTile, machineColor, machineOnline, load, save, tr, Field, agentEntriesConfig } from './ui.js'
+ import { osKind, extname } from './lib/format.js'
++import { shExec, posixPath } from './shell.js'
+ import {
+   AGENT_ENTRIES_KEY,
+   ICON_COLORS,
+@@ -252,7 +253,7 @@ export class AgentEntriesSection {
+         const dir = `${appHome()}/data/deck/agent-icons`
+         const name = `${shortHash(src)}-${Date.now().toString(36)}.${ext}`
+         const dest = `${dir}/${name}`
+-        const r = await exec('sh', ['-c', 'mkdir -p "$1" && cp "$2" "$3"', 'deck', dir, src, dest])
++        const r = await shExec('mkdir -p "$1" && cp -- "$2" "$3"', [posixPath(dir), posixPath(src), posixPath(dest)])
+         if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot copy the picture'))
+         if (this.closed || this.editor !== ed) return
+         ed.imagePath = `data/deck/agent-icons/${name}`
+diff --git a/herdr/mods/deck/files.js b/herdr/mods/deck/files.js
+index 8c2aeb7..65c149d 100644
+--- a/herdr/mods/deck/files.js
++++ b/herdr/mods/deck/files.js
+@@ -8,6 +8,7 @@ import { palette, MONO, icon, iconButton, mono, machineTag, load, save, tr, Fiel
+ import { openUnsavedDialog } from './confirm.js'
+ import { Preview, openFileTab, syncFileTabPaths } from './preview.js'
+ import { here, pickedRoot, pickRoot, activePanel } from './nav.js'
++import { shExec, posixPath } from './shell.js'
+ import { DOWNLOAD_SH } from './lib/download.js'
+ import { parseStatusZ } from './lib/gitparse.js'
+ import { basename, parentDir, joinPath, relative, tildify, fileBadge, natural, pathCrumbs, foldCrumbs } from './lib/format.js'
+@@ -43,7 +44,7 @@ const LIST_SH = [
+ ].join('\n')
+ 
+ async function list(dir, on) {
+-  const r = await exec('sh', ['-c', LIST_SH, 'deck', dir], { on })
++  const r = await shExec(LIST_SH, [posixPath(dir)], { on })
+   if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot list this folder'))
+   const f = r.stdout.split('\0')
+   const out = []
+@@ -174,15 +175,16 @@ export class Files {
+   }
+ 
+   submitPath(cx) {
+-    const raw = this.pathInput.value().trim()
+-    const p = (raw.replace(/^~(?=\/|$)/, this.on ? '~' : home()).replace(/\/+$/, '') || '/')
++    const raw = posixPath(this.pathInput.value().trim().replace(/^~(?=\/|\\|$)/, this.on ? '~' : posixPath(home())))
++    let p = raw.replace(/\/+$/, '') || '/'
++    if (/^[A-Za-z]:$/.test(p)) p += '/'
+     const key = this.key
+     cx.spawn(async (cx) => {
+-      const r = await exec('sh', ['-c', 'cd "$1" 2>/dev/null && pwd', 'deck', p.startsWith('~') ? p.replace(/^~/, '$HOME') : p], { on: this.on }).catch(() => null)
++      const r = await shExec('cd "$1" 2>/dev/null && (pwd -W 2>/dev/null || pwd)', [p.startsWith('~') ? p.replace(/^~/, '$HOME') : p], { on: this.on }).catch(() => null)
+       if (this.key !== key) return
+       if (r?.code === 0 && r.stdout.trim()) {
+         this.editing = false
+-        this.goRoot(r.stdout.trim(), cx)
++        this.goRoot(posixPath(r.stdout.trim()), cx)
+       } else {
+         this.pathError = tr("Can't open {path}", { path: p })
+         cx.notify()
+@@ -531,7 +533,7 @@ export class Files {
+     const key = this.key
+     const on = this.on
+     cx.spawn(async (cx) => {
+-      const r = await exec('sh', ['-c', RENAME_ENTRY_SH, 'deck', entry.path, target], { on })
++      const r = await shExec(RENAME_ENTRY_SH, [entry.path, target], { on })
+         .catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }))
+       if (r.code !== 0) {
+         notify({ title: tr('Move failed'), body: opReason(r.stderr.trim() || tr('Move failed')), level: 'error' })
+@@ -575,7 +577,7 @@ export class Files {
+     cx.spawn(async (cx) => {
+       try {
+         if (op.kind === 'rename') {
+-          const r = await exec('sh', ['-c', RENAME_ENTRY_SH, 'deck', op.entry.path, target], { on })
++          const r = await shExec(RENAME_ENTRY_SH, [op.entry.path, target], { on })
+           if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Rename failed'))
+           if (this.key !== key) return
+           this.op = null
+@@ -589,7 +591,7 @@ export class Files {
+           this.say(on ? tr('Renamed to {name} on {machine}', { name: v.name, machine: on }) : tr('Renamed to {name}', { name: v.name }), cx)
+         } else {
+           const isDir = op.kind === 'new-folder'
+-          const r = await exec('sh', ['-c', CREATE_ENTRY_SH, 'deck', target, isDir ? '1' : '0'], { on })
++          const r = await shExec(CREATE_ENTRY_SH, [target, isDir ? '1' : '0'], { on })
+           if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Create failed'))
+           if (this.key !== key) return
+           this.op = null
+@@ -646,7 +648,7 @@ export class Files {
+     const key = this.key
+     const on = this.on
+     cx.spawn(async (cx) => {
+-      const r = await exec('sh', ['-c', DELETE_ENTRY_SH, 'deck', entry.path], { on }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }))
++      const r = await shExec(DELETE_ENTRY_SH, [entry.path], { on }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }))
+       if (r.code !== 0) {
+         notify({ title: tr("Couldn't delete {name}", { name: entry.name }), body: r.stderr.trim() || tr('Delete failed'), level: 'error' })
+         return
+@@ -737,10 +739,10 @@ export class Files {
+     const name = `${basename(path)}${dir ? '/' : ''}`
+     this.say(tr('Downloading {name}…', { name }), cx)
+     cx.spawn(async () => {
+-      const r = await exec('sh', ['-c', DOWNLOAD_SH, 'deck', on, path, dir ? '1' : '0', `${home()}/Downloads`], { timeout: 620_000 })
++      const r = await shExec(DOWNLOAD_SH, [on, posixPath(path), dir ? '1' : '0', `${posixPath(home())}/Downloads`], { timeout: 620_000, on: null })
+         .catch((e) => ({ code: 1, stdout: '', stderr: String(e?.message ?? e) }))
+       if (r.code === 0) {
+-        notify({ title: tr('Downloaded {name}', { name }), body: tildify(r.stdout.trim(), home()), level: 'success', timeout: 4000 })
++        notify({ title: tr('Downloaded {name}', { name }), body: tildify(r.stdout.trim(), posixPath(home())), level: 'success', timeout: 4000 })
+       } else {
+         const why = r.stderr.trim().split('\n').pop() || tr('Copying from {machine} failed.', { machine: on })
+         notify({ title: tr("Couldn't download {name}", { name }), body: why, level: 'error' })
+@@ -857,14 +859,14 @@ export class Files {
+ 
+   toolbar(t, rows, cx) {
+     const root = this.root ?? '/'
+-    const homeDir = this.on ? this.homes[this.on] : home()
++    const homeDir = this.on ? this.homes[this.on] : posixPath(home())
+     const createDir = targetCreateDir(this.root, this.sel, rows)
+     const createRel = createDir && createDir !== this.root ? `${relative(this.root, createDir)}/` : null
+     // The crumbs are mono: each character is 0.6em wide, so what fits is known before drawing.
+     const ch = 11.5 * 0.6
+     const fixed = 8 + (this.on ? [...this.on].length * 10.5 * 0.6 + 33 : 0)
+     // No "/" after the root crumb.
+-    const sepBefore = (list, i) => i > 0 && list[i - 1]?.path !== '/'
++    const sepBefore = (list, i) => i > 0 && list[i - 1]?.path !== '/' && !/^[A-Za-z]:\/$/.test(list[i - 1]?.path ?? '')
+     const measure = (list) => list.reduce((w, c, i) => w + (i ? 2 : 0) + ([...(c?.text ?? '…')].length * ch + 6)
+       + (sepBefore(list, i) ? ch + 2 : 0), fixed)
+     const { shown, hidden, tight } = foldCrumbs(pathCrumbs(root, homeDir), this.crumbsW ?? Infinity, measure)
+diff --git a/herdr/mods/deck/lib/collect.js b/herdr/mods/deck/lib/collect.js
+index d906a79..32b58a7 100644
+--- a/herdr/mods/deck/lib/collect.js
++++ b/herdr/mods/deck/lib/collect.js
+@@ -20,6 +20,8 @@ import { parseHeartbeat, parseAntigravityHeartbeat } from './usage.js'
+  */
+ export const USAGE_SH = String.raw`kind=$1 cwd=$2 pid=$3 last=$4 prog=$5
+ f= name=
++# Windows paths are written with doubled backslashes inside JSON logs.
++cwdq=$(printf %s "$cwd" | sed 's/\\/\\\\/g')
+ envof() {
+   { if [ -r "/proc/$1/environ" ]; then tr '\0' '\n' < "/proc/$1/environ"; else ps -wwE -p "$1" -o command= 2>/dev/null | tr ' ' '\n'; fi; } | grep "^$2=" | head -n 1 | sed "s/^$2=//"
+ }
+@@ -77,14 +79,14 @@ if [ "$kind" = claude ]; then
+   walk "$cpid $pid" 4 metaof
+   if [ -z "$meta" ] && [ -z "$chat" ]; then
+     meta=$(ls -t "$cfg"/sessions/*.json 2>/dev/null | while IFS= read -r m; do
+-      grep -qF "\"cwd\":\"$cwd\"" "$m" && { printf %s "$m"; break; }
++      { grep -qF "\"cwd\":\"$cwd\"" "$m" || grep -qF "\"cwd\":\"$cwdq\"" "$m"; } && { printf %s "$m"; break; }
+     done)
+   fi
+   sid=
+   if [ -n "$meta" ]; then
+     sid=$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' "$meta" | head -n 1)
+     name=$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' "$meta" | head -n 1)
+-    mc=$(sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p' "$meta" | head -n 1)
++    mc=$(sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p' "$meta" | head -n 1 | sed 's/\\\\/\\/g')
+     [ -n "$mc" ] && cwd=$mc
+   fi
+   [ -n "$sid" ] || sid=$csid
+@@ -130,7 +132,7 @@ elif [ "$kind" = antigravity ]; then
+   fi
+   if [ -z "$cid" ] && [ -d "$ag/deck-heartbeats" ]; then
+     cid=$(ls -t "$ag"/deck-heartbeats/*.json 2>/dev/null | head -n 20 | while IFS= read -r hb; do
+-      grep -qF "\"cwd\":\"$cwd\"" "$hb" && { basename "$hb" .json; break; }
++      { grep -qF "\"cwd\":\"$cwd\"" "$hb" || grep -qF "\"cwd\":\"$cwdq\"" "$hb"; } && { basename "$hb" .json; break; }
+     done)
+   fi
+   if [ -n "$cid" ]; then
+@@ -164,7 +166,7 @@ else
+   [ -n "$cand" ] && [ -f "$cand" ] && f=$cand
+   if [ -z "$f" ]; then
+     f=$(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 80 | while IFS= read -r g; do
+-      head -c 20000 "$g" | head -n 1 | grep -qF "\"cwd\":\"$cwd\"" && { printf %s "$g"; break; }
++      head -c 20000 "$g" | head -n 1 | { grep -qF "\"cwd\":\"$cwd\"" || grep -qF "\"cwd\":\"$cwdq\""; } && { printf %s "$g"; break; }
+     done)
+   fi
+ fi
+diff --git a/herdr/mods/deck/lib/format.js b/herdr/mods/deck/lib/format.js
+index e4825db..5b189f3 100644
+--- a/herdr/mods/deck/lib/format.js
++++ b/herdr/mods/deck/lib/format.js
+@@ -112,14 +112,23 @@ export function natural(a, b) {
+ /** 1234567 → "1,234,567" (no Intl in Herdr's runtime). */
+ export const num = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+ 
+-/** A folder as path crumbs: from ~ when it sits under `home`, else from /. */
++/** A folder as path crumbs: from ~ when it sits under `home`, else from / (or from the drive on Windows). */
+ export function pathCrumbs(root, home) {
+-  const base = home && (root === home || root.startsWith(home + '/')) ? home : ''
+-  return [
+-    { text: base ? '~' : '/', path: base || '/' },
+-    ...root.slice(base.length).split('/').filter(Boolean)
+-      .map((s, i, a) => ({ text: s, path: base + '/' + a.slice(0, i + 1).join('/') })),
+-  ]
++  const r = String(root ?? '/')
++  const drive = r.match(/^[A-Za-z]:\//)?.[0] ?? null
++  const rest = drive ? r.slice(3) : r
++  const inHome = Boolean(home) && (r === home || r.startsWith(home + '/'))
++  const first = inHome
++    ? { text: '~', path: home }
++    : drive
++      ? { text: drive.slice(0, 2), path: drive }
++      : { text: '/', path: '/' }
++  const tail = (inHome ? r.slice(home.length) : rest).split('/').filter(Boolean)
++    .map((s, i, a) => {
++      const rel = a.slice(0, i + 1).join('/')
++      return { text: s, path: inHome ? `${home}/${rel}` : drive ? drive + rel : `/${rel}` }
++    })
++  return [first, ...tail]
+ }
+ 
+ /**
+diff --git a/herdr/mods/deck/menu.js b/herdr/mods/deck/menu.js
+index b8c60ce..5b3f87b 100644
+--- a/herdr/mods/deck/menu.js
++++ b/herdr/mods/deck/menu.js
+@@ -4,6 +4,7 @@ import { h_flex, v_flex } from 'gpui-base'
+ import { props, closeOverlay, run, exec, setShared, notify } from 'herdr'
+ import { palette, MONO, icon, tr } from './ui.js'
+ import { insertIntoTerminal, requestFile } from './nav.js'
++import { revealPath } from './shell.js'
+ 
+ /**
+  * An item's `do`:
+@@ -23,7 +24,7 @@ async function perform(action, cx) {
+   else if ('run' in action) run(action.run, action.args ?? {})
+   else if ('shared' in action) setShared(action.shared, { ...action.value, at: Date.now() })
+   else if ('file' in action) requestFile(action.file, action.on)
+-  else if ('reveal' in action) await exec('open', ['-R', action.reveal]).catch(() => exec('xdg-open', [action.reveal.replace(/\/[^/]*$/, '') || '/']))
++  else if ('reveal' in action) await revealPath(action.reveal)
+ }
+ 
+ export class Menu {
+diff --git a/herdr/mods/deck/nav.js b/herdr/mods/deck/nav.js
+index 1b1d3e3..b0ddd34 100644
+--- a/herdr/mods/deck/nav.js
++++ b/herdr/mods/deck/nav.js
+@@ -1,11 +1,15 @@
+ // Moving between the deck's parts: layout nodes, the panel's pages, and hand-offs between parts.
+ import { layout, run, setShared, shared, focused, panes, agents, spaces, theme, settings } from 'herdr'
+ import { ACCENT_KEY, isLightTheme, layoutMatchesAccent, withLayoutAccent } from './lib/theme.js'
++import { posixPath } from './shell.js'
+ 
+ export const PANELS = [
+   { id: 'files', node: 'deck-files' },
+   { id: 'git', node: 'deck-git' },
+   { id: 'agent', node: 'deck-agent' },
++  { id: 'activity', node: 'activity' },
++  { id: 'context', node: 'context' },
++  { id: 'skillshare', node: 'skillshare-panel' },
+ ]
+ 
+ export function findNode(node, id) {
+@@ -28,7 +32,8 @@ export function activePanel() {
+   const root = layout()
+   if (findNode(root, 'deck-right')?.hidden) return null
+   const node = findNode(root, 'deck-panel')?.active
+-  return PANELS.find((p) => p.node === node)?.id ?? 'files'
++  if (!node) return 'files'
++  return PANELS.find((p) => p.node === node)?.id ?? null
+ }
+ 
+ export function showPanel(id) {
+@@ -120,7 +125,7 @@ export function here() {
+   const f = focused()
+   const space = spaces().find((s) => s.active) ?? (f?.space ? spaces().find((s) => s.id === f.space) : null)
+   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null
+-  return { space: space?.id ?? f?.space ?? null, on: space?.machine ?? null, cwd: pane?.cwd || f?.cwd || space?.folder || null }
++  return { space: space?.id ?? f?.space ?? null, on: space?.machine ?? null, cwd: posixPath(pane?.cwd || f?.cwd || space?.folder || null) }
+ }
+ 
+ /** The folder picked in Files for a space, or null: the terminal's folder. Git always shows the terminal's. */
+diff --git a/herdr/mods/deck/preview.js b/herdr/mods/deck/preview.js
+index 9f10829..8cdbac3 100644
+--- a/herdr/mods/deck/preview.js
++++ b/herdr/mods/deck/preview.js
+@@ -13,6 +13,7 @@ import { BrowserTab } from './browser.js'
+ import { fileUrl } from './lib/browser.js'
+ import { basename, parentDir, relative, fileKind, langOf, bytes, extname } from './lib/format.js'
+ import { writeFileText, utf8ByteLength, remapPath, isPathOrDescendant } from './lib/fileops.js'
++import { shExec, shAdapter, execTool, posixPath } from './shell.js'
+ 
+ const MAX_TEXT = 400_000
+ // Travels back as base64 in one argument: keep it well under ARG_MAX (1 MiB on macOS).
+@@ -141,7 +142,7 @@ export class Preview {
+     else this.mode = 'rendered'
+     cx.spawn(async (cx) => {
+       try {
+-        const r = await exec('wc', ['-c', path], { on })
++        const r = await execTool('wc', ['-c', path], { on })
+         if (this.path !== path) return
+         this.size = Number(r.stdout.trim().split(/\s+/)[0]) || 0
+         if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot read this file'))
+@@ -282,7 +283,7 @@ export class Preview {
+     this.saving = true
+     cx.notify()
+     try {
+-      const res = await writeFileText(exec, target, next, { on })
++      const res = await writeFileText(shAdapter, target, next, { on })
+       if (this.saveSeq !== seq || this.gone) return false
+       if (this.path !== target) {
+         this.saving = false
+@@ -317,18 +318,18 @@ export class Preview {
+ 
+   /** image() draws only from Herdr's folder: copy the picture there first. */
+   async loadPicture(path, on) {
+-    const dir = `${appHome()}/data/deck/preview`
++    const dir = posixPath(`${appHome()}/data/deck/preview`)
+     const name = `${hash(`${on ?? ''}:${path}`)}-${this.size}-${this.picRev}.${extname(path) || 'img'}`
+     const dest = `${dir}/${name}`
+     if (!on) {
+-      const r = await exec('sh', ['-c', 'mkdir -p "$1" && cp "$2" "$3"', 'deck', dir, path, dest])
++      const r = await shExec('mkdir -p "$1" && cp -- "$2" "$3"', [dir, posixPath(path), dest])
+       if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot copy the picture'))
+     } else {
+       if (this.size > MAX_REMOTE_IMAGE) throw new Error(tr('Pictures on {machine} preview up to {max} (this one is {size})', { machine: on, max: bytes(MAX_REMOTE_IMAGE), size: bytes(this.size) }))
+       // From stdin: macOS base64 takes no file argument (it wants -i), GNU's takes no -i.
+-      const b = await exec('sh', ['-c', 'base64 < "$1"', 'deck', path], { on })
++      const b = await shExec('base64 < "$1"', [path], { on })
+       if (b.code !== 0) throw new Error(b.stderr.trim() || tr('Cannot read the picture'))
+-      const r = await exec('sh', ['-c', 'mkdir -p "$1" && printf %s "$2" | base64 -d > "$3"', 'deck', dir, b.stdout.replace(/\s+/g, ''), dest])
++      const r = await shExec('mkdir -p "$1" && printf %s "$2" | base64 -d > "$3"', [dir, b.stdout.replace(/\s+/g, ''), dest], { on: null })
+       if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot keep the picture'))
+     }
+     if (this.path === path) this.picture = `data/deck/preview/${name}`
+diff --git a/herdr/mods/deck/rtabs.js b/herdr/mods/deck/rtabs.js
+index 4515857..25f138a 100644
+--- a/herdr/mods/deck/rtabs.js
++++ b/herdr/mods/deck/rtabs.js
+@@ -88,13 +88,13 @@ export class PanelTabs {
+     const blocked = agents().filter((a) => a.status === 'blocked').length
+     const changes = this.changes
+     return h_flex().id('deck-rtabs').size_full().items_center().bg(t.chrome).border_b(1).border_color(t.border)
+-      .children(PANELS.map((p, i) => h_flex().id(`rtab-${p.id}`).relative().h_full().px(14).gap(8).flex_none().items_center()
+-        .border_r(1).border_color(t.border).font_family(MONO).text_size(11).font_medium()
++      .children(PANELS.map((p, i) => h_flex().id(`rtab-${p.id}`).relative().h_full().px(9).gap(5).flex_none().items_center()
++        .border_r(1).border_color(t.border).font_family(MONO).text_size(10).font_medium()
+         .text_color(on === p.id ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+         .on_mouse_down('left', (_e, cx) => cx.stop_propagation())
+         .on_click(() => showPanel(p.id))
+         .child(div().text_color(t.dim).child(String(i + 1).padStart(2, '0')))
+-        .child({ files: tr('Files'), git: tr('Git'), agent: tr('Agent') }[p.id].toUpperCase())
++        .child({ files: tr('Files'), git: tr('Git'), agent: tr('Agent'), activity: tr('Activity'), context: tr('Context'), skillshare: tr('Skillshare') }[p.id].toUpperCase())
+         .when(p.id === 'git' && changes > 0, (el) => el.child(div().px(4).py(2).rounded(4).bg(t.accent).text_color(t.accent_foreground).text_size(10).child(String(changes))))
+         .when(p.id === 'agent' && blocked > 0, (el) => el.child(div().size(6).rounded_full().bg(t.blocked)))
+         .when(on === p.id, (el) => el.child(div().absolute().bottom(0).left(0).right(0).h(2).bg(t.accent)))))
+diff --git a/herdr/mods/deck/shell.js b/herdr/mods/deck/shell.js
+new file mode 100644
+index 0000000..577ed4a
+--- /dev/null
++++ b/herdr/mods/deck/shell.js
+@@ -0,0 +1,126 @@
++// Running Deck's POSIX shell scripts on this computer. On Windows the app's PATH has no `sh`,
++// so the shell comes from Git for Windows (found next to `git`), and paths are kept in a
++// forward-slash, drive-letter form ("D:/work/Note") so the path helpers and scripts work alike.
++import { exec, window, appHome, writeTextFile } from 'herdr'
++
++export function isWindows() {
++  try {
++    return window()?.platform === 'windows'
++  } catch {
++    return false
++  }
++}
++
++/** Windows path → forward slashes ("D:/work/Note"), the form Deck's paths use everywhere. */
++export function posixPath(p) {
++  if (typeof p !== 'string' || !p) return p
++  if (!isWindows()) return p
++  let s = p.replace(/\\/g, '/')
++  if (s.length > 2) s = s.replace(/\/+$/, '')
++  if (/^[A-Za-z]:$/.test(s)) s += '/'
++  return s
++}
++
++/** Git Bash/MSYS path → Windows drive path ("/c/Users/x" → "C:/Users/x"), for text shown to people. */
++export function msysToWin(p) {
++  if (typeof p !== 'string') return p
++  const m = p.match(/^\/([A-Za-z])(\/.*)?$/)
++  return m ? `${m[1].toUpperCase()}:${m[2] ?? '/'}` : p
++}
++
++const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
++
++let shPromise = null
++
++async function resolveSh() {
++  const candidates = []
++  try {
++    const r = await exec('git', ['--exec-path'])
++    if (r.code === 0) {
++      const p = r.stdout.trim().replace(/\\/g, '/')
++      const m = p.match(/^(.*?)\/(?:mingw64\/)?libexec\/git-core\/?$/)
++      if (m) candidates.push(`${m[1]}/bin/sh.exe`, `${m[1]}/usr/bin/sh.exe`)
++    }
++  } catch {
++    // no git on PATH: try the usual install folders below
++  }
++  candidates.push(
++    'C:/Program Files/Git/bin/sh.exe',
++    'C:/Program Files/Git/usr/bin/sh.exe',
++    'C:/Program Files (x86)/Git/bin/sh.exe',
++  )
++  for (const c of candidates) {
++    try {
++      const r = await exec(c, ['-c', 'exit 0'])
++      if (r.code === 0) return c
++    } catch {
++      // try the next one
++    }
++  }
++  return null
++}
++
++function shPath() {
++  if (!shPromise) shPromise = resolveSh()
++  return shPromise
++}
++
++// Windows command-line quoting mangles quotes and backslashes in arguments (awk programs,
++// script text, Windows paths), so on this computer the script is written to a file and the
++// arguments become single-quoted positional parameters inside it.
++const written = new Map()
++function scriptKey(s) {
++  let h = 0x811c9dc5
++  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
++  return `${h.toString(36)}-${s.length.toString(36)}`
++}
++async function scriptFile(script, args, sh) {
++  const body = (args.length ? `set -- ${args.map(quote).join(' ')}\n` : '') + script
++  const key = scriptKey(body)
++  if (written.has(key)) return written.get(key)
++  const dir = posixPath(`${appHome()}/data/deck/sh`)
++  const file = `${dir}/${key}.sh`
++  await exec(sh, ['-c', `mkdir -p ${quote(dir)}`]).catch(() => {})
++  try {
++    await writeTextFile(file, body, null)
++  } catch {
++    // Another call wrote the same script first; the name is its content hash.
++  }
++  written.set(key, file)
++  return file
++}
++
++/**
++ * `sh -c SCRIPT deck ...args`, run on this computer (on: null) or a remote machine.
++ * On Windows this computer uses Git's sh.exe by absolute path.
++ */
++export async function shExec(script, args = [], opts = {}) {
++  if (!opts.on && isWindows()) {
++    const p = await shPath()
++    if (p) return exec(p, [await scriptFile(script, args, p)], opts)
++  }
++  return exec('sh', ['-c', script, 'deck', ...args], opts)
++}
++
++/** Drop-in for `exec` passed to helpers that call `execFn('sh', ['-c', script, 'deck', ...args])`. */
++export const shAdapter = (cmd, args = [], opts = {}) => {
++  if (cmd === 'sh' && args[0] === '-c') return shExec(args[1], args.slice(3), opts)
++  return exec(cmd, args, opts)
++}
++
++/** A small POSIX tool (wc, tail, head) run through the shell on Windows, directly elsewhere. */
++export async function execTool(cmd, args = [], opts = {}) {
++  if (!opts.on && isWindows()) {
++    return shExec(`${cmd} ${args.map(quote).join(' ')}`, [], opts)
++  }
++  return exec(cmd, args, opts)
++}
++
++/** Opens the system file manager with `path` revealed (this computer only). */
++export async function revealPath(path) {
++  if (isWindows()) {
++    const w = String(path).replace(/\//g, '\\')
++    return exec('explorer', [`/select,${w}`]).catch(() => exec('explorer', [w.replace(/\\[^\\]*$/, '')]))
++  }
++  return exec('open', ['-R', path]).catch(() => exec('xdg-open', [path.replace(/\/[^/]*$/, '') || '/']))
++}
+diff --git a/packages/deck-chat/mods/deck-chat/conn.js b/packages/deck-chat/mods/deck-chat/conn.js
+index 42085cc..892115e 100644
+--- a/packages/deck-chat/mods/deck-chat/conn.js
++++ b/packages/deck-chat/mods/deck-chat/conn.js
+@@ -10,6 +10,22 @@ import { CONTROL, createLineReader } from './lib/protocol.js'
+ import { emptyChat, reduce } from './lib/items.js'
+ import { Tunnel } from './tunnel.js'
+ 
++/** UTF-8 bytes to text. Herdr's Buffer.from(Uint8Array).toString('utf8') gives '' on this build. */
++function decodeUtf8(bytes) {
++  let out = ''
++  for (let i = 0; i < bytes.length;) {
++    const b = bytes[i++]
++    if (b < 0x80) out += String.fromCharCode(b)
++    else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f))
++    else if (b < 0xf0) out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f))
++    else {
++      const cp = (((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)) - 0x10000
++      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
++    }
++  }
++  return out
++}
++
+ /** Chats by id, kept across reloads of the mod so a reloaded pane shows its chat at once and asks
+  * the bridge only for what came after. */
+ const KEY = Symbol.for('herdr.deck-chat.chats')
+@@ -104,7 +120,7 @@ export class Connection {
+       return 'failed'
+     }
+     this.sock = sock
+-    const lines = createLineReader((bytes) => Buffer.from(bytes).toString('utf8'))
++    const lines = createLineReader(decodeUtf8)
+     let how = 'failed'
+     for (;;) {
+       let chunk
+@@ -120,7 +136,7 @@ export class Connection {
+         let m
+         try {
+           m = JSON.parse(line)
+-        } catch {
++        } catch (e) {
+           continue
+         }
+         if (m.type === 'ping') continue
+diff --git a/packages/deck-chat/mods/deck-chat/launch.js b/packages/deck-chat/mods/deck-chat/launch.js
+index e437e28..610394a 100644
+--- a/packages/deck-chat/mods/deck-chat/launch.js
++++ b/packages/deck-chat/mods/deck-chat/launch.js
+@@ -2,7 +2,7 @@
+ // is split beside it, and the chat pane, once it finds itself, zooms over the terminal (pane.js).
+ // In a space on another machine the bridge runs there, from a copy kept per version (lib/remote.js);
+ // where no Node 22 can run it, the agent starts in its terminal UI (CLI Mode) instead.
+-import { appHome, exec, hc, focused, spaces, panes, run, shared, setShared, notify, readTextFile } from 'herdr'
++import { appHome, home, window, exec, hc, focused, spaces, panes, run, shared, setShared, notify, readTextFile } from 'herdr'
+ import { tr } from './ui.js'
+ import { hostArgv, hcRunArgs, bridgeArgs, handPath, cliArgv, ownCommands, resumeArgv, newChatPane } from './lib/host.js'
+ import { CACHE, probeScript, parseProbe, nodeReady, packScript, parsePack, uploadSteps, bridgeAt, handAt } from './lib/remote.js'
+@@ -25,8 +25,23 @@ const said = (r) => r?.stderr?.trim() || r?.stdout?.trim() || ''
+  * parseProbe) and, when found's node can run it, `bridge`: the installed mod's here, else the copy of
+  * this version on the machine, sent first if it isn't there yet. Throws with what went wrong.
+  */
++const winLocal = () => window()?.platform === 'windows'
++
++/** Node 22+ on local Windows, where the login-shell probe can't run (no POSIX sh on the app's PATH). */
++async function localNode() {
++  const r = await exec('node', ['-e', 'process.stdout.write(process.execPath+"\\n"+process.version)'], { timeout: 5000 }).catch(() => null)
++  const [path, version] = String(r?.stdout ?? '').trim().split(/\r?\n/)
++  return path && version ? { node: path.replace(/\\/g, '/'), version } : null
++}
++
+ async function placeBridge(machine, id) {
+   const mod = `${appHome()}/mods/deck-chat`
++  if (!machine && winLocal()) {
++    const n = await localNode()
++    const found = { home: home(), shell: '', node: n?.node ?? '', version: n?.version ?? '' }
++    if (!n || Number(String(n.version).replace(/^v/, '').split('.')[0]) < 22) return { found }
++    return { found, bridge: `${mod}/bridge.mjs` }
++  }
+   let packed = null
+   if (machine) {
+     const r = await exec('sh', ['-c', packScript(), 'deck-chat', mod], { timeout: 20_000 })
+@@ -79,7 +94,8 @@ export async function startHost(cx, { space, tab, kind, model, resume = undefine
+   const hand = machine ? handAt(where.found.home, id) : handPath(appHome(), id)
+   // The CLIs start with the person's own commands, as Deck's menu starts them in CLI Mode.
+   const cli = ownCommands(machine, shared('deck.agentEntries'), shared('new-menu.agents')?.[machine ?? ''])
+-  const argv = hostArgv(where.found.shell, where.bridge, bridgeArgs({ kind, hand, model, resume, first, mode, cli, shell: where.found.shell }))
++  const bargs = bridgeArgs({ kind, hand, model, resume, first, mode, cli, shell: where.found.shell })
++  const argv = !machine && winLocal() ? [where.found.node, where.bridge, ...bargs] : hostArgv(where.found.shell, where.bridge, bargs)
+   const r = await hc(hcRunArgs({ space: space.id, tab, cwd, argv, machine }))
+   let terminal = null
+   try {
+diff --git a/packages/deck-git/mods/deck-git/menu.js b/packages/deck-git/mods/deck-git/menu.js
+index b8c60ce..9dea1db 100644
+--- a/packages/deck-git/mods/deck-git/menu.js
++++ b/packages/deck-git/mods/deck-git/menu.js
+@@ -23,7 +23,16 @@ async function perform(action, cx) {
+   else if ('run' in action) run(action.run, action.args ?? {})
+   else if ('shared' in action) setShared(action.shared, { ...action.value, at: Date.now() })
+   else if ('file' in action) requestFile(action.file, action.on)
+-  else if ('reveal' in action) await exec('open', ['-R', action.reveal]).catch(() => exec('xdg-open', [action.reveal.replace(/\/[^/]*$/, '') || '/']))
++  else if ('reveal' in action) {
++    const p = String(action.reveal ?? '')
++    const win = /^[A-Za-z]:[\\/]/.test(p) || p.includes('\\')
++    if (win) {
++      const native = p.replace(/\//g, '\\')
++      await exec('explorer', ['/select,', native]).catch(() => exec('explorer', [native.replace(/\\[^\\]*$/, '') || native]))
++    } else {
++      await exec('open', ['-R', p]).catch(() => exec('xdg-open', [p.replace(/\/[^/]*$/, '') || '/']))
++    }
++  }
+ }
+ 
+ export class Menu {

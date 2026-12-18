@@ -211,68 +211,23 @@
                 "mod": "better-tabs",
                 "props": {
                   "rememberPanels": {
-                    "container": "panel",
-                    "stack": "panel-body"
+                    "container": "deck-right",
+                    "stack": "deck-panel"
                   },
                   "buttons": [
                     {
-                      "id": "files",
-                      "label": "Files",
-                      "icon": "file",
-                      "group": "panels",
-                      "action": {
-                        "type": "panel",
-                        "container": "panel",
-                        "stack": "panel-body",
-                        "target": "files"
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "label": "Changes",
-                      "icon": "changes",
-                      "group": "panels",
-                      "action": {
-                        "type": "panel",
-                        "container": "panel",
-                        "stack": "panel-body",
-                        "target": "changes"
-                      }
-                    },
-                    {
-                      "id": "activity",
-                      "label": "Activity",
-                      "icon": "mods/kilig-icons/icons/activity.svg",
-                      "group": "panels",
-                      "action": {
-                        "type": "panel",
-                        "container": "panel",
-                        "stack": "panel-body",
-                        "target": "activity"
-                      }
-                    },
-                    {
-                      "id": "context",
-                      "label": "Context",
-                      "icon": "mods/kilig-icons/icons/gauge.svg",
-                      "group": "panels",
-                      "action": {
-                        "type": "panel",
-                        "container": "panel",
-                        "stack": "panel-body",
-                        "target": "context"
-                      }
-                    },
-                    {
-                      "id": "skillshare",
-                      "label": "Skillshare",
-                      "icon": "mods/skillshare/mark.svg",
-                      "group": "panels",
+                      "id": "chat",
+                      "label": "New chat",
+                      "icon": "mods/deck/icons/chat.svg",
                       "action": {
                         "type": "command",
-                        "name": "layout.toggle",
+                        "name": "tab.new",
                         "args": {
-                          "id": "skillshare-panel"
+                          "mod": "deck-chat",
+                          "props": {
+                            "start": true,
+                            "kind": "claude"
+                          }
                         }
                       }
                     }
@@ -289,7 +244,8 @@
               "content": {
                 "mod": "better-sidebar",
                 "props": {
-                  "view": "panel-toggle"
+                  "view": "panel-toggle",
+                  "target": "deck-right"
                 }
               }
             }
@@ -305,17 +261,18 @@
             {
               "id": "main",
               "type": "block",
-              "background": "chrome",
+              "background": "canvas",
               "content": {
                 "tab": "active",
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "bettr-pane"
+                      "mod": "deck",
+                      "props": {
+                        "part": "pane"
+                      }
                     },
-                    "reveal": "always",
-                    "height": 36,
-                    "position": "top"
+                    "height": 32
                   },
                   "background": "background",
                   "border": {
@@ -328,56 +285,74 @@
                   },
                   "corners": {
                     "radii": [
-                      11,
-                      11,
-                      11,
-                      11
+                      8,
+                      8,
+                      8,
+                      8
                     ],
-                    "outside": "chrome"
+                    "outside": "canvas"
                   },
-                  "veil": 0.15,
+                  "veil": 0.12,
                   "gap": 8,
                   "lone": true
                 }
-              }
+              },
+              "padding": 8
             },
             {
-              "id": "panel",
+              "id": "deck-right",
               "type": "column",
+              "background": "chrome",
               "children": [
                 {
-                  "id": "panel-body",
+                  "id": "deck-rtabs",
+                  "type": "block",
+                  "size": {
+                    "px": 40
+                  },
+                  "window_drag": true,
+                  "content": {
+                    "mod": "deck",
+                    "props": {
+                      "part": "rtabs"
+                    }
+                  }
+                },
+                {
+                  "id": "deck-panel",
                   "type": "stack",
-                  "active": "changes",
+                  "active": "deck-files",
                   "children": [
                     {
-                      "id": "files",
+                      "id": "deck-files",
                       "type": "block",
-                      "background": "background",
-                      "border": {
-                        "width": 1,
-                        "color": "border"
-                      },
-                      "radius": 10,
                       "content": {
-                        "mod": "better-files"
+                        "mod": "deck",
+                        "props": {
+                          "part": "files"
+                        }
                       }
                     },
                     {
-                      "id": "changes",
+                      "id": "deck-git",
                       "type": "block",
-                      "background": "background",
-                      "border": {
-                        "width": 1,
-                        "color": "border"
-                      },
-                      "radius": 10,
                       "content": {
-                        "mod": "better-changes"
+                        "mod": "deck-git"
+                      }
+                    },
+                    {
+                      "id": "deck-agent",
+                      "type": "block",
+                      "content": {
+                        "mod": "deck",
+                        "props": {
+                          "part": "agent"
+                        }
                       }
                     },
                     {
                       "id": "activity",
+                      "type": "block",
                       "background": "background",
                       "border": {
                         "width": 1,
@@ -389,8 +364,7 @@
                         "props": {
                           "layoutFramed": true
                         }
-                      },
-                      "type": "block"
+                      }
                     },
                     {
                       "id": "context",
@@ -399,6 +373,7 @@
                       "children": [
                         {
                           "id": "context-main",
+                          "type": "block",
                           "background": "background",
                           "border": {
                             "width": 1,
@@ -415,11 +390,11 @@
                               "cache": "context-cache",
                               "layoutFramed": true
                             }
-                          },
-                          "type": "block"
+                          }
                         },
                         {
                           "id": "context-cache",
+                          "type": "block",
                           "background": "background",
                           "border": {
                             "width": 1,
@@ -437,23 +412,29 @@
                               "autoSize": "context-cache",
                               "layoutFramed": true
                             }
-                          },
-                          "type": "block"
+                          }
                         }
                       ]
+                    },
+                    {
+                      "id": "skillshare-panel",
+                      "type": "block",
+                      "content": {
+                        "mod": "skillshare"
+                      }
                     }
                   ]
                 }
               ],
               "size": {
-                "px": 368
+                "px": 480
               },
-              "min": 280,
-              "max": 1600,
+              "min": 340,
+              "max": 1000,
               "hidden": true
             }
           ],
-          "padding": 8,
+          "padding": 0,
           "gap": 8
         },
         {
@@ -469,25 +450,6 @@
       ],
       "background": "chrome",
       "resizable": false
-    },
-    {
-      "id": "skillshare-panel",
-      "type": "column",
-      "children": [
-        {
-          "id": "skillshare",
-          "type": "block",
-          "content": {
-            "mod": "skillshare"
-          }
-        }
-      ],
-      "size": {
-        "px": 400
-      },
-      "min": 380,
-      "max": 720,
-      "hidden": true
     }
   ],
   "background": "canvas",

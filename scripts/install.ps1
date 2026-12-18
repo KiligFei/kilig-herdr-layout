@@ -105,12 +105,16 @@ try {
     $skillshare = Get-PinnedRepo 'skillshare' $Versions.upstreams.skillshare
     $autoTitle = Get-PinnedRepo 'herdr-auto-title' $Versions.upstreams.autoTitle
     $munzaMods = Get-PinnedRepo 'munza-herdr-mods' $Versions.upstreams.munzaMods
+    $herdrDeck = Get-PinnedRepo 'herdr-deck' $Versions.upstreams.herdrDeck
 
     git -C $bettr apply (Join-Path $RepoRoot 'patches\bettr-reporter-windows.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows reporter patch to Bettr.' }
 
     git -C $munzaMods apply (Join-Path $RepoRoot 'patches\better-sidebar-rail.patch')
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply the folded rail patch to better-sidebar.' }
+
+    git -C $herdrDeck apply (Join-Path $RepoRoot 'patches\herdr-deck-windows.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not apply the Windows patch to herdr-deck.' }
 
     $bettrMods = @(
         'bettr-reporter', 'bettr-activity', 'bettr-context', 'bettr-pane'
@@ -130,6 +134,9 @@ try {
     Copy-WithBackup (Join-Path $munzaMods 'better-search\mods\better-search') (Join-Path $ModsRoot 'better-search') 'mods\better-search'
     Copy-WithBackup (Join-Path $skillshare 'herdr\skillshare-mod\mods\skillshare') (Join-Path $ModsRoot 'skillshare') 'mods\skillshare'
     Copy-WithBackup (Join-Path $autoTitle 'mod\mods\auto-title') (Join-Path $ModsRoot 'auto-title') 'mods\auto-title'
+    Copy-WithBackup (Join-Path $herdrDeck 'herdr\mods\deck') (Join-Path $ModsRoot 'deck') 'mods\deck'
+    Copy-WithBackup (Join-Path $herdrDeck 'packages\deck-git\mods\deck-git') (Join-Path $ModsRoot 'deck-git') 'mods\deck-git'
+    Copy-WithBackup (Join-Path $herdrDeck 'packages\deck-chat\mods\deck-chat') (Join-Path $ModsRoot 'deck-chat') 'mods\deck-chat'
     Copy-WithBackup (Join-Path $RepoRoot 'mods\kilig-icons') (Join-Path $ModsRoot 'kilig-icons') 'mods\kilig-icons'
 
     Copy-WithBackup (Join-Path $RepoRoot 'layout\kilig.json') (Join-Path $ConfigRoot 'layouts\kilig.json') 'layouts\kilig.json'
@@ -142,7 +149,8 @@ try {
         'bettr-activity', 'bettr-context', 'bettr-pane',
         'better-sidebar', 'better-tabs', 'better-files', 'better-changes',
         'better-icons', 'better-config', 'better-search',
-        'session-bar', 'skillshare', 'auto-title', 'kilig-icons'
+        'session-bar', 'skillshare', 'auto-title', 'kilig-icons',
+        'deck', 'deck-git', 'deck-chat'
     )
     foreach ($name in $modChecks) {
         herdr-app check (Join-Path $ModsRoot $name)
