@@ -1,0 +1,1989 @@
+diff --git a/mods/deck-browser/browser.js b/mods/deck-browser/browser.js
+index 0bcf2b4..5b85d48 100644
+--- a/mods/deck-browser/browser.js
++++ b/mods/deck-browser/browser.js
+@@ -2,6 +2,7 @@
+ // or a remote SSH machine, tunnels CDP over `ssh -L` when remote, streams JPEG frames via
+ // `Page.startScreencast`, and forwards pointer, wheel, clipboard and keyboard input back via CDP.
+ import { div, image } from 'gpui-kit'
++import { shExec } from './shell.js'
+ import { h_flex, v_flex, Input } from 'gpui-base'
+ import { Buffer } from 'buffer'
+ import * as fs from 'fs/promises'
+@@ -206,7 +207,7 @@ export class BrowserTab {
+ 
+         const blang = localeOf(lang())
+         const wsize = `${this.viewport.width},${this.viewport.height}`
+-        const launch = await exec('sh', ['-c', buildLaunchScript(), `deck-launch:${this.tag}`, this.initialUrl, blang, wsize, String(this.remotePid ?? ''), this.remoteDir ?? '', this.tag], {
++        const launch = await shExec(buildLaunchScript(), [this.initialUrl, blang, wsize, String(this.remotePid ?? ''), this.remoteDir ?? '', this.tag], {
+           on: this.on,
+           timeout: 30000,
+         })
+@@ -238,7 +239,7 @@ export class BrowserTab {
+           const ssh = parseSshTarget(entry.target, Boolean(entry.via))
+           if (!ssh.ok) throw new Error(ssh.error)
+ 
+-          const tun = await exec('sh', ['-c', buildTunnelScript(), `deck-tunnel:${this.tag}`, this.tag, String(info.port), ...ssh.sshArgs], {
++          const tun = await shExec(buildTunnelScript(), [this.tag, String(info.port), ...ssh.sshArgs], {
+             timeout: 30000,
+           })
+           if (this.closed && tun.code !== 0) return
+@@ -321,7 +322,7 @@ export class BrowserTab {
+     this.tunnelLog = null
+     this.tunnelPort = null
+     if (!this.closed) this.saveSession()
+-    return exec('sh', ['-c', 'ps -o command= -p "$1" 2>/dev/null | grep -qF -- "-L 127.0.0.1:$3:" && kill "$1" 2>/dev/null; [ -n "$2" ] && rm -f "$2" 2>/dev/null; true', 'deck-browser', ...args]).catch(() => {})
++    return shExec('ps -o command= -p "$1" 2>/dev/null | grep -qF -- "-L 127.0.0.1:$3:" && kill "$1" 2>/dev/null; [ -n "$2" ] && rm -f "$2" 2>/dev/null; true', args).catch(() => {})
+   }
+ 
+   startReader(cx) {
+@@ -859,7 +860,7 @@ export class BrowserTab {
+   // on each machine involved stops them by this tab's name, also when a launch is still running
+   // (its result never reaches a closed tab).
+   cleanupProcesses() {
+-    const sweep = (on) => exec('sh', ['-c', buildDetachScript(), 'deck-detach', buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
++    const sweep = (on) => shExec(buildDetachScript(), [buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
+     const ops = [this.stopTunnel(), sweep(this.on)]
+     if (this.on) ops.push(sweep(null))
+     this.remotePid = null
+@@ -891,7 +892,7 @@ export class BrowserTab {
+         setShared(BROWSER_TABS, next)
+       }
+     }
+-    ops.push(exec('sh', ['-c', 'rm -rf "$1" 2>/dev/null || true', 'deck-browser', this.frameDir]).catch(() => {}))
++    ops.push(shExec('rm -rf "$1" 2>/dev/null || true', [this.frameDir]).catch(() => {}))
+     await Promise.allSettled(ops)
+   }
+ 
+diff --git a/mods/deck-browser/shell.js b/mods/deck-browser/shell.js
+new file mode 100644
+index 0000000..577ed4a
+--- /dev/null
++++ b/mods/deck-browser/shell.js
+@@ -0,0 +1,126 @@
++// Running Deck's POSIX shell scripts on this computer. On Windows the app's PATH has no `sh`,
++// so the shell comes from Git for Windows (found next to `git`), and paths are kept in a
++// forward-slash, drive-letter form ("D:/work/Note") so the path helpers and scripts work alike.
++import { exec, window, appHome, writeTextFile } from 'herdr'
++
++export function isWindows() {
++  try {
++    return window()?.platform === 'windows'
++  } catch {
++    return false
++  }
++}
++
++/** Windows path → forward slashes ("D:/work/Note"), the form Deck's paths use everywhere. */
++export function posixPath(p) {
++  if (typeof p !== 'string' || !p) return p
++  if (!isWindows()) return p
++  let s = p.replace(/\\/g, '/')
++  if (s.length > 2) s = s.replace(/\/+$/, '')
++  if (/^[A-Za-z]:$/.test(s)) s += '/'
++  return s
++}
++
++/** Git Bash/MSYS path → Windows drive path ("/c/Users/x" → "C:/Users/x"), for text shown to people. */
++export function msysToWin(p) {
++  if (typeof p !== 'string') return p
++  const m = p.match(/^\/([A-Za-z])(\/.*)?$/)
++  return m ? `${m[1].toUpperCase()}:${m[2] ?? '/'}` : p
++}
++
++const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
++
++let shPromise = null
++
++async function resolveSh() {
++  const candidates = []
++  try {
++    const r = await exec('git', ['--exec-path'])
++    if (r.code === 0) {
++      const p = r.stdout.trim().replace(/\\/g, '/')
++      const m = p.match(/^(.*?)\/(?:mingw64\/)?libexec\/git-core\/?$/)
++      if (m) candidates.push(`${m[1]}/bin/sh.exe`, `${m[1]}/usr/bin/sh.exe`)
++    }
++  } catch {
++    // no git on PATH: try the usual install folders below
++  }
++  candidates.push(
++    'C:/Program Files/Git/bin/sh.exe',
++    'C:/Program Files/Git/usr/bin/sh.exe',
++    'C:/Program Files (x86)/Git/bin/sh.exe',
++  )
++  for (const c of candidates) {
++    try {
++      const r = await exec(c, ['-c', 'exit 0'])
++      if (r.code === 0) return c
++    } catch {
++      // try the next one
++    }
++  }
++  return null
++}
++
++function shPath() {
++  if (!shPromise) shPromise = resolveSh()
++  return shPromise
++}
++
++// Windows command-line quoting mangles quotes and backslashes in arguments (awk programs,
++// script text, Windows paths), so on this computer the script is written to a file and the
++// arguments become single-quoted positional parameters inside it.
++const written = new Map()
++function scriptKey(s) {
++  let h = 0x811c9dc5
++  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
++  return `${h.toString(36)}-${s.length.toString(36)}`
++}
++async function scriptFile(script, args, sh) {
++  const body = (args.length ? `set -- ${args.map(quote).join(' ')}\n` : '') + script
++  const key = scriptKey(body)
++  if (written.has(key)) return written.get(key)
++  const dir = posixPath(`${appHome()}/data/deck/sh`)
++  const file = `${dir}/${key}.sh`
++  await exec(sh, ['-c', `mkdir -p ${quote(dir)}`]).catch(() => {})
++  try {
++    await writeTextFile(file, body, null)
++  } catch {
++    // Another call wrote the same script first; the name is its content hash.
++  }
++  written.set(key, file)
++  return file
++}
++
++/**
++ * `sh -c SCRIPT deck ...args`, run on this computer (on: null) or a remote machine.
++ * On Windows this computer uses Git's sh.exe by absolute path.
++ */
++export async function shExec(script, args = [], opts = {}) {
++  if (!opts.on && isWindows()) {
++    const p = await shPath()
++    if (p) return exec(p, [await scriptFile(script, args, p)], opts)
++  }
++  return exec('sh', ['-c', script, 'deck', ...args], opts)
++}
++
++/** Drop-in for `exec` passed to helpers that call `execFn('sh', ['-c', script, 'deck', ...args])`. */
++export const shAdapter = (cmd, args = [], opts = {}) => {
++  if (cmd === 'sh' && args[0] === '-c') return shExec(args[1], args.slice(3), opts)
++  return exec(cmd, args, opts)
++}
++
++/** A small POSIX tool (wc, tail, head) run through the shell on Windows, directly elsewhere. */
++export async function execTool(cmd, args = [], opts = {}) {
++  if (!opts.on && isWindows()) {
++    return shExec(`${cmd} ${args.map(quote).join(' ')}`, [], opts)
++  }
++  return exec(cmd, args, opts)
++}
++
++/** Opens the system file manager with `path` revealed (this computer only). */
++export async function revealPath(path) {
++  if (isWindows()) {
++    const w = String(path).replace(/\//g, '\\')
++    return exec('explorer', [`/select,${w}`]).catch(() => exec('explorer', [w.replace(/\\[^\\]*$/, '')]))
++  }
++  return exec('open', ['-R', path]).catch(() => exec('xdg-open', [path.replace(/\/[^/]*$/, '') || '/']))
++}
+diff --git a/mods/deck-chat2/bridge.mjs b/mods/deck-chat2/bridge.mjs
+index 62ab355..adfa283 100644
+--- a/mods/deck-chat2/bridge.mjs
++++ b/mods/deck-chat2/bridge.mjs
+@@ -68,6 +68,33 @@ if (!family || !opt.hand) {
+ 
+ const log = (text) => process.stdout.write(logLine(text))
+ const token = randomBytes(24).toString('hex')
++
++/**
++ * The chat's opening message, made into one line for the host terminal's title. herdr-auto-title
++ * reads that title for a Claude pane, and the Chat CLI (`-p` with no TTY) never sets one itself.
++ * Empty when the message has no words to name the chat with (a picture alone).
++ */
++function topicOf(text) {
++  const first = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
++  const clean = first
++    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
++    .replace(/\s+/g, ' ')
++    .trim()
++  if (!clean) return ''
++  const chars = Array.from(clean)
++  return chars.length > 200 ? `${chars.slice(0, 199).join('').trim()}…` : clean
++}
++
++/** Sets the host terminal's window title (OSC 0), which herdr-auto-title names the tab from. */
++function setTitle(text) {
++  const topic = topicOf(text)
++  if (!topic) return false
++  process.stdout.write(`\x1b]0;${topic}\x07`)
++  return true
++}
++
++/** Whether this chat already put its opening message in the title; /clear starts over. */
++let titled = false
+ let closing = false
+ /** Tells Deck's usage collector which session this bridge's CLI runs (lib/sessionfile.js). */
+ const sessionFile = createSessionFile({ dir: join(homedir(), SESSION_DIR), pid: process.pid, log })
+@@ -86,9 +113,15 @@ if (opt.first) {
+ 
+ function onCommand(cmd) {
+   if (cmd.type === 'end') return shutdown('the chat pane ended this agent')
+-  if (cmd.type === 'send') log(`message sent (${cmd.text.length} characters${cmd.images?.length ? `, ${cmd.images.length} picture${cmd.images.length > 1 ? 's' : ''}` : ''})`)
++  if (cmd.type === 'send') {
++    if (!titled && setTitle(cmd.text)) titled = true
++    log(`message sent (${cmd.text.length} characters${cmd.images?.length ? `, ${cmd.images.length} picture${cmd.images.length > 1 ? 's' : ''}` : ''})`)
++  }
+   if (cmd.type === 'interrupt') log('stop pressed in the chat: interrupting the turn')
+-  if (cmd.type === 'clear') log('/clear: a new session in the same chat')
++  if (cmd.type === 'clear') {
++    titled = false
++    log('/clear: a new session in the same chat')
++  }
+   adapter.command(cmd)
+ }
+ 
+diff --git a/mods/deck-chat2/conn.js b/mods/deck-chat2/conn.js
+index 42085cc..892115e 100644
+--- a/mods/deck-chat2/conn.js
++++ b/mods/deck-chat2/conn.js
+@@ -10,6 +10,22 @@ import { CONTROL, createLineReader } from './lib/protocol.js'
+ import { emptyChat, reduce } from './lib/items.js'
+ import { Tunnel } from './tunnel.js'
+ 
++/** UTF-8 bytes to text. Herdr's Buffer.from(Uint8Array).toString('utf8') gives '' on this build. */
++function decodeUtf8(bytes) {
++  let out = ''
++  for (let i = 0; i < bytes.length;) {
++    const b = bytes[i++]
++    if (b < 0x80) out += String.fromCharCode(b)
++    else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f))
++    else if (b < 0xf0) out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f))
++    else {
++      const cp = (((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)) - 0x10000
++      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
++    }
++  }
++  return out
++}
++
+ /** Chats by id, kept across reloads of the mod so a reloaded pane shows its chat at once and asks
+  * the bridge only for what came after. */
+ const KEY = Symbol.for('herdr.deck-chat.chats')
+@@ -104,7 +120,7 @@ export class Connection {
+       return 'failed'
+     }
+     this.sock = sock
+-    const lines = createLineReader((bytes) => Buffer.from(bytes).toString('utf8'))
++    const lines = createLineReader(decodeUtf8)
+     let how = 'failed'
+     for (;;) {
+       let chunk
+@@ -120,7 +136,7 @@ export class Connection {
+         let m
+         try {
+           m = JSON.parse(line)
+-        } catch {
++        } catch (e) {
+           continue
+         }
+         if (m.type === 'ping') continue
+diff --git a/mods/deck-chat2/filetab.js b/mods/deck-chat2/filetab.js
+index 8caab50..120d35e 100644
+--- a/mods/deck-chat2/filetab.js
++++ b/mods/deck-chat2/filetab.js
+@@ -15,7 +15,7 @@ export function openFileTab(path, on, root, select = (id) => run('tab.select', {
+   const space = spaces().find((s) => s.active)
+   const tabs = space?.tabs ?? []
+   const known = shared(FILE_TABS) ?? {}
+-  const holds = (tab) => panes().some((p) => p.tab === tab.id && p.mod === 'deck')
++  const holds = (tab) => panes().some((p) => p.tab === tab.id && p.mod === 'deck2')
+   const same = (f) => f && f.path === path && (f.on ?? null) === (on ?? null)
+   const open = tabs.find((tb) => holds(tb) && same(known[`${space?.id}\0${tb.name}`]))
+   if (open) return select(open.id)
+@@ -23,5 +23,5 @@ export function openFileTab(path, on, root, select = (id) => run('tab.select', {
+   const taken = tabs.some((tb) => tb.name === basename(path) && holds(tb))
+   const name = taken ? `${basename(path)} · ${basename(parentDir(path))}` : basename(path)
+   setShared(FILE_TABS, Object.fromEntries([...Object.entries(known), [`${space?.id}\0${name}`, { path, on: on ?? null }]].slice(-50)))
+-  run('tab.new', { name, mod: 'deck', props: { part: 'file', path, on: on ?? null, root, space: space?.id ?? null, tabName: name } })
++  run('tab.new', { name, mod: 'deck2', props: { part: 'file', path, on: on ?? null, root, space: space?.id ?? null, tabName: name } })
+ }
+diff --git a/mods/deck-chat2/launch.js b/mods/deck-chat2/launch.js
+index e437e28..676de37 100644
+--- a/mods/deck-chat2/launch.js
++++ b/mods/deck-chat2/launch.js
+@@ -2,7 +2,7 @@
+ // is split beside it, and the chat pane, once it finds itself, zooms over the terminal (pane.js).
+ // In a space on another machine the bridge runs there, from a copy kept per version (lib/remote.js);
+ // where no Node 22 can run it, the agent starts in its terminal UI (CLI Mode) instead.
+-import { appHome, exec, hc, focused, spaces, panes, run, shared, setShared, notify, readTextFile } from 'herdr'
++import { appHome, home, window, exec, hc, focused, spaces, panes, run, shared, setShared, notify, readTextFile } from 'herdr'
+ import { tr } from './ui.js'
+ import { hostArgv, hcRunArgs, bridgeArgs, handPath, cliArgv, ownCommands, resumeArgv, newChatPane } from './lib/host.js'
+ import { CACHE, probeScript, parseProbe, nodeReady, packScript, parsePack, uploadSteps, bridgeAt, handAt } from './lib/remote.js'
+@@ -25,8 +25,23 @@ const said = (r) => r?.stderr?.trim() || r?.stdout?.trim() || ''
+  * parseProbe) and, when found's node can run it, `bridge`: the installed mod's here, else the copy of
+  * this version on the machine, sent first if it isn't there yet. Throws with what went wrong.
+  */
++const winLocal = () => window()?.platform === 'windows'
++
++/** Node 22+ on local Windows, where the login-shell probe can't run (no POSIX sh on the app's PATH). */
++async function localNode() {
++  const r = await exec('node', ['-e', 'process.stdout.write(process.execPath+"\\n"+process.version)'], { timeout: 5000 }).catch(() => null)
++  const [path, version] = String(r?.stdout ?? '').trim().split(/\r?\n/)
++  return path && version ? { node: path.replace(/\\/g, '/'), version } : null
++}
++
+ async function placeBridge(machine, id) {
+-  const mod = `${appHome()}/mods/deck-chat`
++  const mod = `${appHome()}/mods/deck-chat2`
++  if (!machine && winLocal()) {
++    const n = await localNode()
++    const found = { home: home(), shell: '', node: n?.node ?? '', version: n?.version ?? '' }
++    if (!n || Number(String(n.version).replace(/^v/, '').split('.')[0]) < 22) return { found }
++    return { found, bridge: `${mod}/bridge.mjs` }
++  }
+   let packed = null
+   if (machine) {
+     const r = await exec('sh', ['-c', packScript(), 'deck-chat', mod], { timeout: 20_000 })
+@@ -79,7 +94,8 @@ export async function startHost(cx, { space, tab, kind, model, resume = undefine
+   const hand = machine ? handAt(where.found.home, id) : handPath(appHome(), id)
+   // The CLIs start with the person's own commands, as Deck's menu starts them in CLI Mode.
+   const cli = ownCommands(machine, shared('deck.agentEntries'), shared('new-menu.agents')?.[machine ?? ''])
+-  const argv = hostArgv(where.found.shell, where.bridge, bridgeArgs({ kind, hand, model, resume, first, mode, cli, shell: where.found.shell }))
++  const bargs = bridgeArgs({ kind, hand, model, resume, first, mode, cli, shell: where.found.shell })
++  const argv = !machine && winLocal() ? [where.found.node, where.bridge, ...bargs] : hostArgv(where.found.shell, where.bridge, bargs)
+   const r = await hc(hcRunArgs({ space: space.id, tab, cwd, argv, machine }))
+   let terminal = null
+   try {
+@@ -148,7 +164,7 @@ export async function newChat(cx, { kind, model, resume, until, cwd: folder, fir
+     // Zoomed onto the terminal first, so the split happens behind the zoom and the chat takes it over
+     // without a frame of the two side by side.
+     if (!panes().find((p) => p.pane === host)?.zoomed) run('pane.zoom', { pane: host })
+-    run('pane.split', { direction: 'right', pane: host, mod: 'deck-chat', props })
++    run('pane.split', { direction: 'right', pane: host, mod: 'deck-chat2', props })
+     if ((await stays(cx, before)) || tries === 3) break
+   }
+   // A pane in a tab nobody looks at doesn't start until it is shown: the launch names the pane for
+diff --git a/mods/deck-chat2/lib/host.js b/mods/deck-chat2/lib/host.js
+index e66393a..13f1d09 100644
+--- a/mods/deck-chat2/lib/host.js
++++ b/mods/deck-chat2/lib/host.js
+@@ -70,7 +70,7 @@ export const settling = (pending, id, now) => Boolean(pending && pending.id ===
+ /** The deck-chat pane among `panes` that isn't in `before` (pane ids), or null. */
+ export function newChatPane(panes, before) {
+   const had = new Set(before)
+-  return panes.find((p) => p.mod === 'deck-chat' && !had.has(p.pane))?.pane ?? null
++  return panes.find((p) => p.mod === 'deck-chat2' && !had.has(p.pane))?.pane ?? null
+ }
+ 
+ /** The arguments that make agent `kind`'s terminal UI go on with session `id`. */
+diff --git a/mods/deck-chat2/main.js b/mods/deck-chat2/main.js
+index c9da471..dfad604 100644
+--- a/mods/deck-chat2/main.js
++++ b/mods/deck-chat2/main.js
+@@ -44,7 +44,7 @@ export default class DeckChat extends View {
+         await cx.sleep(0)
+         // This pane is the new tab's only one; the chat goes into that tab, and this pane goes.
+         const tab = focused()?.tab
+-        const own = panes().find((x) => x.mod === 'deck-chat' && x.tab === tab)?.pane ?? null
++        const own = panes().find((x) => x.mod === 'deck-chat2' && x.tab === tab)?.pane ?? null
+         await begin(cx, p)
+         if (own) run('pane.close', { pane: own })
+       })
+diff --git a/mods/deck-chat2/models.js b/mods/deck-chat2/models.js
+index bf07cb4..75f3679 100644
+--- a/mods/deck-chat2/models.js
++++ b/mods/deck-chat2/models.js
+@@ -200,7 +200,7 @@ export class ModelPicker {
+       .child(railButton('chat-rail-add', false, tr('Add an agent'), icon('plus', 14).text_color(t.dim), (cx) => {
+         // Deck's settings dialog, on its Agents section (herdr/mods/deck/settings.js deckSettingsSpec).
+         this.close()
+-        openOverlay({ mod: 'deck', kind: 'dialog', width: 820, height: 580, props: { part: 'settings', section: 'agents', machine } })
++        openOverlay({ mod: 'deck2', kind: 'dialog', width: 820, height: 580, props: { part: 'settings', section: 'agents', machine } })
+         cx.notify()
+       }))
+ 
+diff --git a/mods/deck-chat2/pane.js b/mods/deck-chat2/pane.js
+index 00d7054..3df59de 100644
+--- a/mods/deck-chat2/pane.js
++++ b/mods/deck-chat2/pane.js
+@@ -394,7 +394,7 @@ export class ChatPane {
+     // close() runs both when this pane closes and when the app quits. Only a closed pane is gone
+     // from panes() a moment later; then the agent ends with it. A tunnel to another machine goes
+     // either way: the pane makes a new one when it comes back.
+-    const chatPanes = () => panes().filter((x) => x.mod === 'deck-chat').length
++    const chatPanes = () => panes().filter((x) => x.mod === 'deck-chat2').length
+     const before = chatPanes()
+     await cx.sleep(0)
+     const gone = this.pane ? !panes().some((x) => x.pane === this.pane) : chatPanes() < before
+diff --git a/mods/deck-chat2/ui.js b/mods/deck-chat2/ui.js
+index ae3251c..120675e 100644
+--- a/mods/deck-chat2/ui.js
++++ b/mods/deck-chat2/ui.js
+@@ -4,7 +4,7 @@ import { svg } from 'gpui-kit'
+ 
+ export * from './kit.js'
+ 
+-export const icon = (name, size = 15) => svg(`mods/deck-chat/icons/${name}.svg`).size(size).flex_none()
++export const icon = (name, size = 15) => svg(`mods/deck-chat2/icons/${name}.svg`).size(size).flex_none()
+ 
+ /** A small ring that turns: work in progress. */
+ export const spinner = (t, size = 12) => icon('spinner', size).text_color(t.accent).spin(800)
+diff --git a/mods/deck-git2/git.js b/mods/deck-git2/git.js
+index fd756bb..f5e0842 100644
+--- a/mods/deck-git2/git.js
++++ b/mods/deck-git2/git.js
+@@ -353,7 +353,7 @@ export class Git {
+ 
+   openMenu(items, width = 240) {
+     const h = items.reduce((n, i) => n + (i.sep ? 9 : i.header ? 24 : 28), 12)
+-    openOverlay({ mod: 'deck-git', kind: 'popup', width, height: h, props: { menu: 'items', items } })
++    openOverlay({ mod: 'deck-git2', kind: 'popup', width, height: h, props: { menu: 'items', items } })
+   }
+ 
+   // ---- view
+diff --git a/mods/deck-git2/menu.js b/mods/deck-git2/menu.js
+index b8c60ce..9dea1db 100644
+--- a/mods/deck-git2/menu.js
++++ b/mods/deck-git2/menu.js
+@@ -23,7 +23,16 @@ async function perform(action, cx) {
+   else if ('run' in action) run(action.run, action.args ?? {})
+   else if ('shared' in action) setShared(action.shared, { ...action.value, at: Date.now() })
+   else if ('file' in action) requestFile(action.file, action.on)
+-  else if ('reveal' in action) await exec('open', ['-R', action.reveal]).catch(() => exec('xdg-open', [action.reveal.replace(/\/[^/]*$/, '') || '/']))
++  else if ('reveal' in action) {
++    const p = String(action.reveal ?? '')
++    const win = /^[A-Za-z]:[\\/]/.test(p) || p.includes('\\')
++    if (win) {
++      const native = p.replace(/\//g, '\\')
++      await exec('explorer', ['/select,', native]).catch(() => exec('explorer', [native.replace(/\\[^\\]*$/, '') || native]))
++    } else {
++      await exec('open', ['-R', p]).catch(() => exec('xdg-open', [p.replace(/\/[^/]*$/, '') || '/']))
++    }
++  }
+ }
+ 
+ export class Menu {
+diff --git a/mods/deck-git2/ui.js b/mods/deck-git2/ui.js
+index d317172..61b16cc 100644
+--- a/mods/deck-git2/ui.js
++++ b/mods/deck-git2/ui.js
+@@ -5,7 +5,7 @@ import { h_flex } from 'gpui-base'
+ 
+ export * from './kit.js'
+ 
+-export const icon = (name, size = 15) => svg(`mods/deck-git/icons/${name}.svg`).size(size).flex_none()
++export const icon = (name, size = 15) => svg(`mods/deck-git2/icons/${name}.svg`).size(size).flex_none()
+ 
+ export function iconButton(t, id, name, tip, onClick, { on = false, size = 28, glyph = 15 } = {}) {
+   return h_flex().id(id).size(size).flex_none().items_center().justify_center().rounded(6)
+diff --git a/mods/deck2/agents.js b/mods/deck2/agents.js
+index 6ce4ca6..20374fa 100644
+--- a/mods/deck2/agents.js
++++ b/mods/deck2/agents.js
+@@ -1,23 +1,38 @@
+-// The agents column: every agent on every machine, grouped by status or machine, with its helpers.
++// The left column: every space with its agents hanging under it as a tree (the default space
++// grouping), or every agent flat, grouped by status or machine; with its helpers.
+ import { div } from 'gpui-kit'
+ import { h_flex, v_flex } from 'gpui-base'
+-import { machines, setAgentOrder, checking, window } from 'herdr'
+-import { palette, MONO, icon, label, chip, seg, dot, tile, programForAgent, machineTag, machineColor, blockedNote, statusLabel, STATUS_ORDER, load, save, tr } from './ui.js'
+-import { agentList, contextOf, pump, rev } from './data.js'
+-import { boardOpen, pickAgent, selectedAgent, toggleBoard } from './nav.js'
++import { machines, spaces, setAgentOrder, checking, window, run, exec, openOverlay } from 'herdr'
++import { palette, MONO, icon, iconButton, label, chip, seg, dot, tile, programForAgent, machineTag, machineColor, machineOnline, blockedNote, statusLabel, STATUS_ORDER, load, save, tr } from './ui.js'
++import { agentList, contextOf, pump, rev, liveSubagents } from './data.js'
++import { boardOpen, pickAgent, selectedAgent, toggleBoard, toggle } from './nav.js'
++import { spaceMark } from './tabs.js'
+ import { agentTitle, agentElapsed, groupHelpers } from './lib/board.js'
++import { osKind, duration } from './lib/format.js'
++import { ordered, dragOver } from './lib/order.js'
+ 
+ const FILTERS = ['all', 'blocked', 'working', 'idle']
++const GROUPS = ['space', 'machine']
++const PLAIN_BRANCHES = new Set(['main', 'master'])
++const spaceMenu = (id) => openOverlay({ mod: 'sheet-side', kind: 'popup', width: 216, height: 260, props: { menu: 'space', space: id } })
++const machineMenu = () => openOverlay({ mod: 'sheet-side', kind: 'popup', width: 220, height: 320, props: { menu: 'machines' } })
+ 
+ export class Agents {
+   constructor(cx) {
+     // A filter saved from a chip that's gone (Space) shows All.
+     const saved = load('agents.filter', 'all')
+     this.filter = FILTERS.includes(saved) ? saved : 'all'
+-    this.groupBy = load('agents.groupBy', 'status')
++    const savedGroup = load('agents.groupBy.v2', 'space')
++    this.groupBy = GROUPS.includes(savedGroup) ? savedGroup : 'space'
+     this.folded = load('agents.folded', {})
+     this.helpersOpen = {}
+     this.seen = rev()
++    // Space tree: machine and space drag order, remote OS marks for machine heads.
++    this.machineOrder = load('spaces.machineOrder', [])
++    this.os = load('spaces.os', {})
++    this.asked = new Set()
++    this.drag = null
++    this.dropped = false
+     if (checking()) return
+     pump(cx, selectedAgent())
+     cx.timer.every(2500, (cx) => {
+@@ -29,20 +44,128 @@ export class Agents {
+   }
+ 
+   setFilter(v, cx) { this.filter = v; save('agents.filter', v); cx.notify() }
+-  setGroup(v, cx) { this.groupBy = v; save('agents.groupBy', v); cx.notify() }
++  setGroup(v, cx) { this.groupBy = v; save('agents.groupBy.v2', v); cx.notify() }
+   fold(k, cx) { this.folded = { ...this.folded, [k]: !this.folded[k] }; save('agents.folded', this.folded); cx.notify() }
+ 
+-  row(t, a, { helper = false, showMachine, selected, now, lines = [] }) {
++  /** The OS of a machine, for its mark: this computer's platform, another's `uname -s` (asked once). */
++  osOf(m, cx) {
++    if (!m) return window()?.platform ?? ''
++    if (!(m in this.os) && !this.asked.has(m) && machineOnline(m) && !checking()) {
++      this.asked.add(m)
++      cx.spawn(async (cx) => {
++        const r = await exec('uname', ['-s'], { on: m }).catch(() => null)
++        if (r?.code !== 0) return
++        this.os = { ...this.os, [m]: r.stdout.trim() }
++        save('spaces.os', this.os)
++        cx.notify()
++      })
++    }
++    return this.os[m] ?? ''
++  }
++
++  // Drag a machine among the machines, or a space within its machine (as the spaces list did).
++
++  press(kind, id, machine) {
++    this.drag = { kind, id, machine, order: null, at: null, started: false }
++    this.dropped = false
++  }
++
++  moved(e, cx) {
++    const d = this.drag
++    if (!d) return
++    if (e.pressed_button !== 'left') { this.drag = null; return cx.notify() }
++    if (d.started) return
++    d.at ??= e.position
++    if (Math.abs(e.position.x - d.at.x) + Math.abs(e.position.y - d.at.y) > 3) { d.started = true; cx.notify() }
++  }
++
++  over(kind, target, machine, ids, e, cx) {
++    const d = this.drag
++    if (!d?.started || d.kind !== kind || (kind === 'space' && d.machine !== machine)) return
++    const next = dragOver(d.order ?? ids, d.id, target, e.local_position.y > e.bounds.height / 2)
++    if (next) { d.order = next; cx.notify() }
++  }
++
++  drop(cx) {
++    const d = this.drag
++    this.drag = null
++    if (!d) return
++    this.dropped = d.started
++    if (d.order) {
++      if (d.kind === 'machine') {
++        this.machineOrder = d.order
++        save('spaces.machineOrder', d.order)
++      } else {
++        // space.move takes a place among every space and stays inside the machine's block.
++        const all = spaces()
++        const mine = all.filter((s) => (s.machine ?? null) === d.machine).map((s) => s.id)
++        const index = all.findIndex((s) => s.id === mine[d.order.indexOf(d.id)])
++        if (index >= 0) run('space.move', { id: d.id, index: index + 1 })
++      }
++    }
++    cx.notify()
++  }
++
++  /** A click that ends a drag isn't one. */
++  clicked() {
++    return !this.dropped && !this.drag?.started
++  }
++
++  machineHead(t, m, k, folded, cx) {
++    const online = machineOnline(m)
++    return h_flex().id(`sp-m-${k || 'local'}`).h(28).pl(14).pr(8).gap(8).items_center().cursor_pointer()
++      .font_family(MONO).text_size(10.5).font_medium().text_color(t.muted)
++      .on_mouse_down('left', () => this.press('machine', k, null))
++      .on_click((_e, cx) => {
++        if (!this.clicked()) return
++        this.fold(`m:${k}`, cx)
++      })
++      .on_mouse_down('right', () => machineMenu())
++      .child(icon(osKind(this.osOf(m, cx)), 12).relative().top(-1).text_color(machineColor(m)))
++      .child(div().min_w(0).truncate().child((m ?? tr('This computer')).toUpperCase()))
++      .child(icon(folded ? 'chevron' : 'chevron-down', 10).text_color(t.dim))
++      .child(div().flex_1())
++      .child(div().text_color(online ? t.dim : t.warn).child(m ? (online ? 'ssh' : tr('offline')) : tr('local')))
++      .child(online
++        ? iconButton(t, `sp-new-${k || 'local'}`, 'plus', tr('New space on {machine}', { machine: m ?? tr('this computer') }), () => run('space.new', { machine: k }), { size: 22, glyph: 12 })
++        : iconButton(t, `sp-fix-${m}`, 'settings', tr('Reconnect {machine}', { machine: m }), () => run('app.settings', { section: 'machines' }), { size: 22, glyph: 12 }))
++  }
++
++  /** A space's row in the tree: colour tile, name, branch, status dot. Its agents hang below. */
++  spaceRow(t, s, ids, cx) {
++    const branch = s.branch && !PLAIN_BRANCHES.has(s.branch) ? s.branch : null
++    const machine = s.machine ?? null
++    return h_flex().id(`sp-${s.id}`).h(34).mx(6).pl(8).pr(10).gap(8).items_center().rounded(6).cursor_pointer().flex_none()
++      .bg('#00000000').hover((st) => st.bg(t.hover))
++      .when(this.drag?.started && this.drag.kind === 'space' && this.drag.id === s.id, (el) => el.opacity(0.4))
++      .tooltip(s.folder || s.name)
++      .on_mouse_down('left', () => this.press('space', s.id, machine))
++      .on_mouse_move((e, cx) => this.over('space', s.id, machine, ids, e, cx))
++      .on_click((e) => this.clicked() && run(e.click_count === 2 ? 'space.rename' : 'space.select', { id: s.id }))
++      .on_mouse_down('right', () => spaceMenu(s.id))
++      .child(spaceMark(s, 20))
++      .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_medium().text_color(s.active ? t.foreground : t.fg2).child(s.name))
++      .when(Boolean(branch), (el) => el.child(div().max_w(110).truncate().flex_none().font_family(MONO).text_size(11).text_color(t.dim).child(branch)))
++      .when(Boolean(s.status) && s.status !== 'idle', (el) => el.child(dot(t, s.status, 7)))
++  }
++
++  row(t, a, { helper = false, showMachine, showSpace = true, space = null, selected, now, lines = [] }) {
+     const ctx = contextOf(a)
+     const pct = ctx ? Math.min(100, (ctx.used / ctx.window) * 100) : null
+     const time = agentElapsed(a, now)
+-    const where = helper ? a.address : [a.space_name, a.branch].filter(Boolean).join(' · ')
++    // In a flat grouping a top-level agent gets its space's colour tile, then the branch. Under its
++    // space in the tree the space row above already says where it is.
++    const mark = !helper && showSpace && space ? space : null
++    const note = helper ? [a.labels?.note, a.labels?.description, a.labels?.desc].find((v) => typeof v === 'string' && v.trim()) : null
++    const where = helper ? (note || a.address)
++      : mark ? [a.branch ? `· ${a.branch}` : null, mark.name ? null : a.space_name].filter(Boolean).join(' ')
++      : space ? (a.branch ?? '')
++      : [a.space_name, a.branch].filter(Boolean).join(' · ')
+     return h_flex().id(`agent-${a.address}`).relative().mx(6).px(8).py(7).gap(9).items_start().rounded(7).flex_none()
+-      .when(helper, (el) => el.pl(8 + 16 * lines.length))
+-      .bg(selected ? t.selected : '#00000000').hover((s) => s.bg(selected ? t.selected : t.hover)).cursor_pointer()
++      .when(lines.length > 0, (el) => el.pl(8 + 16 * lines.length))
++      .bg(selected ? t.accent + '14' : '#00000000').hover((s) => s.bg(selected ? t.accent + '1f' : t.hover)).cursor_pointer()
+       .tooltip(`${a.title || agentTitle(a)}\n${a.address}${a.kind ? ` · ${a.kind}` : ''}`)
+       .on_click((_e, cx) => { pickAgent(a); cx.notify() })
+-      .when(selected, (el) => el.child(div().absolute().left(-6).top(8).bottom(8).w(2).rounded(2).bg(t.accent)))
+       .children(lines.map((l, i) => div().absolute().top(-2).left(14 + 16 * i).w(9).h(l === '│' ? 46 : 20)
+         .when(Boolean(l), (el) => el.border_l(1).border_color(t.line2))
+         .when(l === '└' || l === '├', (el) => el.border_b(1).rounded_bl(5))))
+@@ -54,6 +177,9 @@ export class Agents {
+           .child(div().flex_none().font_family(MONO).text_size(11).text_color(a.status === 'blocked' ? t.blocked : t.dim).child(time)))
+         .child(h_flex().gap(8).items_center().font_family(MONO).text_size(11).text_color(t.dim)
+           .when(showMachine && Boolean(a.machine), (el) => el.child(machineTag(t, a.machine)))
++          .when(Boolean(mark), (el) => el.child(h_flex().flex_none().gap(5).items_center()
++            .child(spaceMark(mark, 14))
++            .child(div().text_size(11).text_color(t.fg2).child(mark.name ?? a.space_name ?? ''))))
+           .child(div().flex_1().min_w(0).truncate().child(where))
+           .when(pct !== null, (el) => el.child(div().id(`ctx-${a.address}`).w(38).h(3).flex_none().rounded(2).bg(t.line2).overflow_hidden()
+             .tooltip(tr('context {pct}%', { pct: Math.round(pct) }))
+@@ -61,6 +187,26 @@ export class Agents {
+         .when(a.status === 'blocked', (el) => el.child(blockedNote(t, a.helper ? tr('A helper needs you') : tr('Waiting for your answer')).mt(3))))
+   }
+ 
++  /** One working subagent hanging under its agent on the connector lines, laid out exactly like a helper row. */
++  subRow(t, s, lines, now, program) {
++    const ms = s.startedAt !== null ? Math.max(0, now - s.startedAt * 1000) : null
++    const detail = s.description || [s.type, s.model, s.effort].filter(Boolean).join(' · ')
++    return h_flex().id(`subagent-${s.id}`).relative().mx(6).px(8).py(7).gap(9).items_start().rounded(7).flex_none()
++      .when(lines.length > 0, (el) => el.pl(8 + 16 * lines.length))
++      .tooltip([s.name, s.model, s.effort, tr('Working'), s.description].filter(Boolean).join('\n'))
++      .children(lines.map((l, i) => div().absolute().top(-2).left(14 + 16 * i).w(9).h(l === '│' ? 46 : 20)
++        .when(Boolean(l), (el) => el.border_l(1).border_color(t.line2))
++        .when(l === '└' || l === '├', (el) => el.border_b(1).rounded_bl(5))))
++      .child(dot(t, 'working', 8))
++      .child(tile(t, program, 18))
++      .child(v_flex().flex_1().min_w(0).gap(3)
++        .child(h_flex().gap(8).items_center()
++          .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(s.name))
++          .when(ms !== null, (el) => el.child(div().flex_none().font_family(MONO).text_size(11).text_color(t.dim).child(duration(ms)))))
++        .child(h_flex().gap(8).items_center().font_family(MONO).text_size(11).text_color(t.dim)
++          .child(div().flex_1().min_w(0).truncate().child(detail || s.id))))
++  }
++
+   groupHead(t, k, head, count, folded, cx) {
+     return h_flex().id(`group-${k}`).w_full().px(14).pt(10).pb(6).gap(8).items_center().flex_none().cursor_pointer()
+       .on_click((_e, cx) => this.fold(k, cx))
+@@ -80,9 +226,9 @@ export class Agents {
+     const count = (s) => top.filter((a) => a.status === s).length
+     const rank = (a) => STATUS_ORDER.indexOf(a.status)
+     const hosts = [null, ...machines().map((m) => m.name).filter(Boolean)]
+-    const groups = this.groupBy === 'status'
+-      ? STATUS_ORDER.map((s) => ({ k: s, list: visible.filter((a) => a.status === s), head: h_flex().gap(8).items_center().child(dot(t, s, 6)).child(label(t, statusLabel(s))) }))
+-      : hosts.map((m) => {
++    const allSpaces = spaces()
++    const spaceOf = (a) => allSpaces.find((s) => s.id === a.space) ?? null
++    const groups = hosts.map((m) => {
+         const info = machines().find((x) => x.name === m)
+         return {
+           k: `m:${m ?? ''}`,
+@@ -100,12 +246,17 @@ export class Agents {
+       const needs = hs.some((h) => h.status === 'blocked')
+       const open = this.helpersOpen[a.address] ?? true
+       const out = []
++      const subs = liveSubagents(a)
++      subs.forEach((s, i) => {
++        const last = i === subs.length - 1
++        out.push(this.subRow(t, s, [...lead, last ? '└' : '├'], now, programForAgent(a)))
++      })
+       if (hs.length && (open || needs)) hs.forEach((h, i) => {
+         const last = i === hs.length - 1
+         out.push(this.row(t, h, { helper: true, selected: h.address === sel, now, lines: [...lead, last ? '└' : '├'] }))
+         if (depth < 4) out.push(...tree(h, [...lead, last ? '' : '│'], depth + 1))
+       })
+-      if (hs.length && depth === 0) out.push(div().id(`helpers-${a.address}`).ml(49).mb(2).font_family(MONO).text_size(11).text_color(t.dim)
++      if (hs.length && depth === 0) out.push(div().id(`helpers-${a.address}`).ml(49 + 16 * lead.length).mb(2).font_family(MONO).text_size(11).text_color(t.dim)
+         .cursor_pointer().hover((s) => s.text_color(t.foreground))
+         .on_click((_e, cx) => { this.helpersOpen = { ...this.helpersOpen, [a.address]: !open }; cx.notify() })
+         .child(open
+@@ -113,15 +264,70 @@ export class Agents {
+           : (hs.length > 1 ? tr('+ show {n} helpers', { n: hs.length }) : tr('+ show {n} helper', { n: hs.length }))))
+       return out
+     }
++    // Space tree: the machine heads (only when there are remote machines) and each space's row,
++    // with the space's agents and their helpers hanging under it on the connector lines.
++    const remotes = machines().map((m) => m.name).filter(Boolean)
++    for (const s of allSpaces) if (s.machine && !remotes.includes(s.machine)) remotes.push(s.machine)
++    const grouped = remotes.length > 0
++    const d = this.drag
++    const treeHosts = ordered(grouped ? ['', ...remotes] : [''], this.machineOrder)
+     const body = []
+-    for (const g of groups) {
+-      if (!g.list.length && this.groupBy === 'status') continue
++    if (this.groupBy === 'space') {
++      const listed = new Set(allSpaces.map((s) => s.id))
++      const sections = d?.kind === 'machine' && d.order ? d.order : treeHosts
++      for (const k of sections) {
++        const m = k || null
++        const ids = allSpaces.filter((s) => (s.machine ?? null) === m).map((s) => s.id)
++        const ord = d?.kind === 'space' && d.machine === m && d.order ? d.order : ids
++        const list = ord.map((id) => allSpaces.find((s) => s.id === id)).filter(Boolean)
++        const folded = grouped && Boolean(this.folded[`m:${k}`])
++        const sec = []
++        if (grouped) sec.push(this.machineHead(t, m, k, folded, cx))
++        if (!folded) {
++          for (const sp of list) {
++            sec.push(this.spaceRow(t, sp, ids, cx))
++            const mine = visible.filter((a) => a.space === sp.id)
++            mine.forEach((a, i) => {
++              const last = i === mine.length - 1
++              order.push(a.address)
++              sec.push(this.row(t, a, { space: sp, showSpace: false, showMachine: false, selected: a.address === sel, now, lines: [last ? '└' : '├'] }))
++              sec.push(...tree(a, [last ? '' : '│'], 0))
++            })
++          }
++        }
++        if (grouped && !folded && !list.length) sec.push(h_flex().id(`sp-empty-${k || 'local'}`).h(26).pl(36).pr(12).items_center()
++          .font_family(MONO).text_size(11.5).text_color(t.dim).cursor_pointer().hover((st) => st.text_color(t.foreground))
++          .on_click(() => run('space.new', { machine: k }))
++          .child(tr('+ New space here')))
++        body.push(v_flex().id(`sp-sec-${k || 'local'}`).flex_none()
++          .when(d?.started && d.kind === 'machine' && d.id === k, (el) => el.opacity(0.4))
++          .on_mouse_move((e, cx) => this.over('machine', k, null, treeHosts, e, cx))
++          .children(sec))
++      }
++      // Agents whose space the app has no space listed for (a remote terminal) go last.
++      const orphan = visible.filter((a) => !listed.has(a.space))
++      if (orphan.length) {
++        body.push(h_flex().id('sp-other').px(14).pt(10).pb(4).gap(6).items_center().flex_none().child(label(t, tr('Other spaces'), String(orphan.length))))
++        orphan.forEach((a, i) => {
++          const last = i === orphan.length - 1
++          order.push(a.address)
++          body.push(this.row(t, a, { space: null, showSpace: false, selected: a.address === sel, now, lines: [last ? '└' : '├'] }))
++          body.push(...tree(a, [last ? '' : '│'], 0))
++        })
++      }
++    }
++    for (const g of (this.groupBy === 'space' ? [] : groups)) {
+       const folded = Boolean(this.folded[g.k])
+       body.push(this.groupHead(t, g.k, g.head, g.list.length, folded, cx))
+       if (folded) continue
+       for (const a of g.list) {
+         order.push(a.address)
+-        body.push(this.row(t, a, { showMachine: this.groupBy === 'status', selected: a.address === sel, now }))
++        body.push(this.row(t, a, {
++          showMachine: this.groupBy !== 'machine',
++          space: spaceOf(a),
++          selected: a.address === sel,
++          now,
++        }))
+         body.push(...tree(a, [], 0))
+       }
+       if (!g.list.length) body.push(div().pl(36).pr(14).pt(4).pb(8).font_family(MONO).text_size(12).text_color(t.dim).child(tr('No agents here.')))
+@@ -129,11 +335,13 @@ export class Agents {
+     if (!checking()) setAgentOrder(order)
+     const boardOn = boardOpen()
+     return v_flex().id('deck-agents').size_full().min_h(0).bg(t.chrome).text_color(t.foreground)
++      .on_window_mouse_move((e, cx) => this.moved(e, cx))
++      .on_window_mouse_up('left', (_e, cx) => this.drop(cx))
+       .child(h_flex().h(40).flex_none().pl(12).pr(8).gap(6).items_center().border_b(1).border_color(t.border)
+-        .child(label(t, tr('Agents'), '02'))
++        .child(label(t, tr('Agents'), '01'))
+         .child(label(t, String(top.length), undefined, t.dim))
+         .child(div().flex_1())
+-        .child(seg(t, 'group', [{ value: 'status', label: tr('Status') }, { value: 'machine', label: tr('Machine') }], this.groupBy, (v, cx) => this.setGroup(v, cx), { h: 24, size: 10, px: 6 }))
++        .child(seg(t, 'group', [{ value: 'space', label: tr('Space') }, { value: 'machine', label: tr('Machine') }], this.groupBy, (v, cx) => this.setGroup(v, cx), { h: 24, size: 10, px: 6 }))
+         .child(h_flex().id('agents-board-btn').h(24).px(8).flex_none().items_center().justify_center().rounded(6).border_1()
+           .font_family(MONO).text_size(10).font_medium().cursor_pointer()
+           .border_color(boardOn ? t.accent : t.line2).bg(boardOn ? t.accent : t.panel2)
+@@ -142,12 +350,14 @@ export class Agents {
+           .tooltip(boardOn ? tr('Close agent board') : tr('Open agent board'))
+           .on_mouse_down('left', (_e, cx) => cx.stop_propagation())
+           .on_click(() => toggleBoard())
+-          .child(tr('Board').toUpperCase())))
++          .child(tr('Board').toUpperCase()))
++        .when(!grouped, (el) => el.child(iconButton(t, 'sp-new', 'plus', tr('New space'), () => run('space.new'), { size: 24, glyph: 14 })))
++        .child(iconButton(t, 'sp-hide', 'panel-left', tr('Hide sidebar'), () => toggle('deck-left'), { size: 24, glyph: 14, on: true })))
+       .child(h_flex().flex_none().flex_wrap().gap(4).px(10).py(8).border_b(1).border_color(t.border)
+         .children(FILTERS.map((v) => chip(t, `filter-${v}`, v === 'all' ? tr('All') : statusLabel(v), this.filter === v, (_e, cx) => this.setFilter(v, cx), v === 'all' ? undefined : count(v)))))
+       .child(v_flex().id('agents-scroll').flex_1().min_h(0).pt(6).pb(12).overflow_y_scrollbar()
+         .children(body)
+-        .when(!visible.length, (el) => el.child(div().p(20).font_family(MONO).text_size(12).text_color(t.dim)
++        .when(this.groupBy !== 'space' && !visible.length, (el) => el.child(div().p(20).font_family(MONO).text_size(12).text_color(t.dim)
+           .child(top.length ? tr('No agents match this filter.') : tr('Agents show up here once they report their status.')))))
+   }
+ }
+diff --git a/mods/deck2/browser.js b/mods/deck2/browser.js
+index 0bcf2b4..1b63276 100644
+--- a/mods/deck2/browser.js
++++ b/mods/deck2/browser.js
+@@ -2,6 +2,7 @@
+ // or a remote SSH machine, tunnels CDP over `ssh -L` when remote, streams JPEG frames via
+ // `Page.startScreencast`, and forwards pointer, wheel, clipboard and keyboard input back via CDP.
+ import { div, image } from 'gpui-kit'
++import { shExec } from './shell.js'
+ import { h_flex, v_flex, Input } from 'gpui-base'
+ import { Buffer } from 'buffer'
+ import * as fs from 'fs/promises'
+@@ -179,7 +180,7 @@ export class BrowserTab {
+       if (activeTab && activeTab.name !== this.tabName) {
+         // Allow user-renamed tabs as long as active tab hosts a browser pane (deck-browser, or
+         // the deck mod for tabs opened before the browser became a mod of its own).
+-        const hostsBrowser = panes().some((p) => p.tab === activeTab.id && (p.mod === 'deck-browser' || p.mod === 'deck'))
++        const hostsBrowser = panes().some((p) => p.tab === activeTab.id && (p.mod === 'deck-browser' || p.mod === 'deck2'))
+         if (!hostsBrowser) return false
+       }
+     }
+@@ -206,7 +207,7 @@ export class BrowserTab {
+ 
+         const blang = localeOf(lang())
+         const wsize = `${this.viewport.width},${this.viewport.height}`
+-        const launch = await exec('sh', ['-c', buildLaunchScript(), `deck-launch:${this.tag}`, this.initialUrl, blang, wsize, String(this.remotePid ?? ''), this.remoteDir ?? '', this.tag], {
++        const launch = await shExec(buildLaunchScript(), [this.initialUrl, blang, wsize, String(this.remotePid ?? ''), this.remoteDir ?? '', this.tag], {
+           on: this.on,
+           timeout: 30000,
+         })
+@@ -238,7 +239,7 @@ export class BrowserTab {
+           const ssh = parseSshTarget(entry.target, Boolean(entry.via))
+           if (!ssh.ok) throw new Error(ssh.error)
+ 
+-          const tun = await exec('sh', ['-c', buildTunnelScript(), `deck-tunnel:${this.tag}`, this.tag, String(info.port), ...ssh.sshArgs], {
++          const tun = await shExec(buildTunnelScript(), [this.tag, String(info.port), ...ssh.sshArgs], {
+             timeout: 30000,
+           })
+           if (this.closed && tun.code !== 0) return
+@@ -321,7 +322,7 @@ export class BrowserTab {
+     this.tunnelLog = null
+     this.tunnelPort = null
+     if (!this.closed) this.saveSession()
+-    return exec('sh', ['-c', 'ps -o command= -p "$1" 2>/dev/null | grep -qF -- "-L 127.0.0.1:$3:" && kill "$1" 2>/dev/null; [ -n "$2" ] && rm -f "$2" 2>/dev/null; true', 'deck-browser', ...args]).catch(() => {})
++    return shExec('ps -o command= -p "$1" 2>/dev/null | grep -qF -- "-L 127.0.0.1:$3:" && kill "$1" 2>/dev/null; [ -n "$2" ] && rm -f "$2" 2>/dev/null; true', args).catch(() => {})
+   }
+ 
+   startReader(cx) {
+@@ -859,7 +860,7 @@ export class BrowserTab {
+   // on each machine involved stops them by this tab's name, also when a launch is still running
+   // (its result never reaches a closed tab).
+   cleanupProcesses() {
+-    const sweep = (on) => exec('sh', ['-c', buildDetachScript(), 'deck-detach', buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
++    const sweep = (on) => shExec(buildDetachScript(), [buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
+     const ops = [this.stopTunnel(), sweep(this.on)]
+     if (this.on) ops.push(sweep(null))
+     this.remotePid = null
+@@ -891,7 +892,7 @@ export class BrowserTab {
+         setShared(BROWSER_TABS, next)
+       }
+     }
+-    ops.push(exec('sh', ['-c', 'rm -rf "$1" 2>/dev/null || true', 'deck-browser', this.frameDir]).catch(() => {}))
++    ops.push(shExec('rm -rf "$1" 2>/dev/null || true', [this.frameDir]).catch(() => {}))
+     await Promise.allSettled(ops)
+   }
+ 
+diff --git a/mods/deck2/confirm.js b/mods/deck2/confirm.js
+index 84d4e86..01db999 100644
+--- a/mods/deck2/confirm.js
++++ b/mods/deck2/confirm.js
+@@ -9,7 +9,7 @@ import { basename } from './lib/format.js'
+ /** Opens the shared Save / Discard / Cancel prompt for an unsaved file. */
+ export function openUnsavedDialog({ path, on, body, replyKey, token }) {
+   openOverlay({
+-    mod: 'deck',
++    mod: 'deck2',
+     kind: 'dialog',
+     width: 400,
+     height: 178,
+diff --git a/mods/deck2/continue.js b/mods/deck2/continue.js
+index acb772c..90cf122 100644
+--- a/mods/deck2/continue.js
++++ b/mods/deck2/continue.js
+@@ -7,6 +7,7 @@ import { h_flex, v_flex, Textarea } from 'gpui-base'
+ import { exec, hc, run, knownAgents, notify, shared, setShared, checking, writeTextFile } from 'herdr'
+ import { MONO, label, mono, note, seg, tile, programForAgent, agentEntriesConfig, icon, tr, Field } from './ui.js'
+ import { usageEntry } from './data.js'
++import { shExec, execTool, posixPath } from './shell.js'
+ import { enabledMenuAgents } from './lib/entries.js'
+ import { MODES_KEY, readModes } from './lib/modes.js'
+ import { GIT_SNAPSHOT_SH } from './lib/collect.js'
+@@ -37,19 +38,19 @@ const busy = (a) => a.status === 'working' || a.status === 'blocked'
+ const makeHandoffId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+ 
+ async function writeArchiveFile(file, text, machine) {
+-  const prep = await exec('sh', ['-c', PRUNE_ARCHIVE_SH, 'deck', HANDOFF_ARCHIVE_DIR, String(ARCHIVE_TTL_HOURS)], { on: machine, timeout: 10_000 })
++  const prep = await shExec(PRUNE_ARCHIVE_SH, [posixPath(HANDOFF_ARCHIVE_DIR), String(ARCHIVE_TTL_HOURS)], { on: machine, timeout: 10_000 })
+   if (prep.code !== 0) throw new Error(prep.stderr.trim() || 'archive dir init failed')
+   if (!machine) {
+     await writeTextFile(file, text, null)
+     return file
+   }
+-  const init = await exec('sh', ['-c', ': > "$1"', 'deck', file], { on: machine, timeout: 10_000 })
++  const init = await shExec(': > "$1"', [posixPath(file)], { on: machine, timeout: 10_000 })
+   if (init.code !== 0) throw new Error(init.stderr.trim() || 'init failed')
+   for (let i = 0; i < text.length;) {
+     // Never end a piece between the two halves of a surrogate pair (an emoji), or both halves break.
+     let end = Math.min(i + CHUNK_CHARS, text.length)
+     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
+-    const r = await exec('sh', ['-c', 'printf "%s" "$2" >> "$1"', 'deck', file, text.slice(i, end)], { on: machine, timeout: 10_000 })
++    const r = await shExec('printf "%s" "$2" >> "$1"', [posixPath(file), text.slice(i, end)], { on: machine, timeout: 10_000 })
+     if (r.code !== 0) throw new Error(r.stderr.trim() || 'write failed')
+     i = end
+   }
+@@ -149,15 +150,15 @@ export class ContinueCard {
+     cx.spawn(async (cx) => {
+       try {
+         const snapTask = a.cwd
+-          ? exec('sh', ['-c', GIT_SNAPSHOT_SH, 'deck', a.cwd], { on: a.machine, timeout: 10_000 }).catch(() => null)
++          ? shExec(GIT_SNAPSHOT_SH, [posixPath(a.cwd)], { on: a.machine, timeout: 10_000 }).catch(() => null)
+           : Promise.resolve(null)
+         const logTask = (async () => {
+           if (entry?.file && (a.kind === 'claude' || a.kind === 'codex' || a.kind === 'antigravity')) {
+-            const r = await exec('tail', ['-c', String(LOG_TAIL), entry.file], { on: a.machine, timeout: 20_000 })
++            const r = await execTool('tail', ['-c', String(LOG_TAIL), entry.file], { on: a.machine, timeout: 20_000 })
+             if (r.code !== 0) throw new Error(r.stderr.trim() || tr("Can't read its log"))
+             let parsed = parseSessionLog(a.kind, r.stdout)
+             if (entry.size > LOG_TAIL && !parsed.hasBoundary) {
+-              const h = await exec('head', ['-c', String(LOG_HEAD), entry.file], { on: a.machine, timeout: 10_000 }).catch(() => null)
++              const h = await execTool('head', ['-c', String(LOG_HEAD), entry.file], { on: a.machine, timeout: 10_000 }).catch(() => null)
+               if (h?.code === 0 && h.stdout) parsed = parseSessionLog(a.kind, r.stdout, h.stdout)
+             }
+             const items = parsed.items
+@@ -242,7 +243,7 @@ export class ContinueCard {
+       if (first) {
+         const link = { from: a.address, fromName: a.program?.name ?? a.kind, toName: target.name }
+         run('tab.new', {
+-          name, mod: 'deck-chat',
++          name, mod: 'deck-chat2',
+           props: { start: true, kind: chat, first, link, ...(model ? { model } : {}), ...(a.cwd ? { cwd: a.cwd } : {}) },
+           ...(a.space ? { space: a.space } : {}),
+         })
+diff --git a/mods/deck2/data.js b/mods/deck2/data.js
+index cb83e39..d8f53e2 100644
+--- a/mods/deck2/data.js
++++ b/mods/deck2/data.js
+@@ -16,6 +16,7 @@ import {
+ import { machineOf } from './lib/format.js'
+ import { resolveEntryProtocol } from './lib/entries.js'
+ import { agentEntriesConfig, tr } from './ui.js'
++import { shExec, msysToWin, isWindows } from './shell.js'
+ 
+ // Kept on globalThis so it outlives a reload of this module, and set up on first use rather than
+ // at the top level: a broken save runs its top-level code but keeps the old build (AGENTS.md).
+@@ -67,6 +68,7 @@ export function agentList() {
+       branch: pane?.branch ?? null,
+       pid: rec?.foreground?.pid ?? null,
+       parent: rec?.parent ?? null,
++      labels: rec?.labels ?? null,
+       kind: kindOf(a, machine, argv),
+       helper: false,
+     }
+@@ -83,13 +85,40 @@ export function agentList() {
+       since: k.status_ms ?? null, app: k.report?.app ?? null, program: k.program, title: k.name || k.template || k.program?.name || k.address,
+       pane_name: null, seq: 0, pinned: false, focused: false,
+       machine, argv, cwd: k.foreground?.cwd ?? k.cwd ?? null, branch: null, pid: k.foreground?.pid ?? null,
+-      parent: k.parent, kind: kindOf(k, machine, argv), helper: true,
++      parent: k.parent, labels: k.labels ?? null, kind: kindOf(k, machine, argv), helper: true,
+     })
+   }
+   for (const a of out) if (a.parent) a.helper = true
+   return out
+ }
+ 
++/** Working subagents the agent's terminal reports (the `bettr.subagents` label bettr-reporter writes). */
++export function liveSubagents(a) {
++  const raw = a.labels?.['bettr.subagents']
++  if (typeof raw !== 'string') return []
++  let state
++  try { state = JSON.parse(raw) } catch { return [] }
++  if (state?.version !== 2 || typeof state.provider !== 'string' || !Array.isArray(state.agents)) return []
++  // A label left by a different agent in the same terminal is stale, as bettr-activity reads it.
++  const app = a.program?.key ?? a.report?.app
++  if (app && !app.includes(state.provider)) return []
++  const text = (v) => (typeof v === 'string' ? v.trim() : '')
++  return state.agents
++    .filter((r) => r && r.status === 'working' && typeof r.id === 'string' && r.id.trim())
++    .map((r) => ({
++      id: r.id.trim(),
++      name: text(r.name) || text(r.description) || text(r.type) || 'Subagent',
++      type: text(r.type),
++      description: text(r.description),
++      model: text(r.modelLabel) || text(r.model),
++      effort: text(r.effort),
++      startedAt: Number.isFinite(r.startedAt) ? r.startedAt : null,
++    }))
++    .sort((x, y) => (y.startedAt ?? 0) - (x.startedAt ?? 0) || (x.id < y.id ? -1 : 1))
++}
++
++export const workingSubagents = (a) => liveSubagents(a).length
++
+ /** The agent's usage entry, if it was read for the kind of agent running now: a terminal can switch agents. */
+ function entryOf(a) {
+   const e = store().usage.get(a.address)
+@@ -131,7 +160,7 @@ function enableStatusLine(cx, kind, machine, cfg = '') {
+   cx.spawn(async (cx) => {
+     let error = null
+     try {
+-      const wr = await exec('sh', ['-c', script, 'deck', ...args], { on: machine, timeout: 15_000 })
++      const wr = await shExec(script, args, { on: machine, timeout: 15_000 })
+       if (wr.code !== 0) {
+         const msg = wr.stderr.trim()
+         if (msg.includes('ERR:invalid_json')) error = tr('settings.json has invalid JSON; fix it first.')
+@@ -258,8 +287,13 @@ function loadUsage(cx, a) {
+       const proc = await program(a)
+       const cwd = proc?.cwd || a.cwd
+       const pid = proc?.pid ?? a.pid
+-      const r = await exec('sh', ['-c', USAGE_SH, 'deck', a.kind, cwd, pid ? String(pid) : '', prev?.size ? String(prev.size) : '', awk], { on: a.machine, timeout: 30_000 })
++      const r = await shExec(USAGE_SH, [a.kind, cwd, pid ? String(pid) : '', prev?.size ? String(prev.size) : '', awk], { on: a.machine, timeout: 30_000 })
+       const out = parseUsageOutput(r.stdout)
++      // Git Bash prints MSYS paths ("/c/Users/…"); show and keep them as Windows paths on this computer.
++      if (isWindows() && !a.machine) {
++        if (out.cfg) out.cfg = msysToWin(out.cfg)
++        if (out.file) out.file = msysToWin(out.file)
++      }
+       const hb = out.heartbeat ?? prev?.heartbeat ?? null
+       const next = {
+         kind: a.kind, at: Date.now(), inflight: 0,
+@@ -334,7 +368,7 @@ async function refreshMachine(machine, extraCfgs = []) {
+   for (const c of extraCfgs) if (c) cfgs.add(c)
+   for (const a of agentList()) if (a.kind === 'claude' && key(a.machine) === h && entryOf(a)?.cfg) cfgs.add(entryOf(a).cfg)
+   try {
+-    const r = await exec('sh', ['-c', ACCOUNT_SH, 'deck', ...cfgs], { on: machine, timeout: 20_000 })
++    const r = await shExec(ACCOUNT_SH, [...cfgs], { on: machine, timeout: 20_000 })
+     if (store().machineGen.get(h) === gen) {
+       store().machines.set(h, { at: Date.now(), inflight: 0, accounts: parseAccountOutput(r.stdout), error: null })
+     }
+diff --git a/mods/deck2/entries.js b/mods/deck2/entries.js
+index 5ff9933..72ac955 100644
+--- a/mods/deck2/entries.js
++++ b/mods/deck2/entries.js
+@@ -5,6 +5,7 @@ import { h_flex, v_flex, Input } from 'gpui-base'
+ import { machines, spaces, knownAgents, shared, setShared, pickFiles, exec, appHome, notify, window, checking } from 'herdr'
+ import { MONO, icon, iconButton, label, mono, seg, tile, iconSpecTile, machineColor, machineOnline, load, save, tr, Field, agentEntriesConfig } from './ui.js'
+ import { osKind, extname } from './lib/format.js'
++import { shExec, posixPath } from './shell.js'
+ import {
+   AGENT_ENTRIES_KEY,
+   ICON_COLORS,
+@@ -252,7 +253,7 @@ export class AgentEntriesSection {
+         const dir = `${appHome()}/data/deck/agent-icons`
+         const name = `${shortHash(src)}-${Date.now().toString(36)}.${ext}`
+         const dest = `${dir}/${name}`
+-        const r = await exec('sh', ['-c', 'mkdir -p "$1" && cp "$2" "$3"', 'deck', dir, src, dest])
++        const r = await shExec('mkdir -p "$1" && cp -- "$2" "$3"', [posixPath(dir), posixPath(src), posixPath(dest)])
+         if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot copy the picture'))
+         if (this.closed || this.editor !== ed) return
+         ed.imagePath = `data/deck/agent-icons/${name}`
+@@ -525,7 +526,7 @@ export class AgentEntriesSection {
+       .when(!on, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+       .tooltip(p.label)
+       .on_click((_e, cx) => { ed.preset = p.id; cx.notify() })
+-      .child(svg(`mods/deck/icons/agent-${p.id}.svg`).size(15).flex_none())
++      .child(svg(`mods/deck2/icons/agent-${p.id}.svg`).size(15).flex_none())
+   }
+ 
+   entryRow(t, entry, isFirst, cx) {
+diff --git a/mods/deck2/files.js b/mods/deck2/files.js
+index 8c2aeb7..3e75ba1 100644
+--- a/mods/deck2/files.js
++++ b/mods/deck2/files.js
+@@ -8,6 +8,7 @@ import { palette, MONO, icon, iconButton, mono, machineTag, load, save, tr, Fiel
+ import { openUnsavedDialog } from './confirm.js'
+ import { Preview, openFileTab, syncFileTabPaths } from './preview.js'
+ import { here, pickedRoot, pickRoot, activePanel } from './nav.js'
++import { shExec, posixPath } from './shell.js'
+ import { DOWNLOAD_SH } from './lib/download.js'
+ import { parseStatusZ } from './lib/gitparse.js'
+ import { basename, parentDir, joinPath, relative, tildify, fileBadge, natural, pathCrumbs, foldCrumbs } from './lib/format.js'
+@@ -43,7 +44,7 @@ const LIST_SH = [
+ ].join('\n')
+ 
+ async function list(dir, on) {
+-  const r = await exec('sh', ['-c', LIST_SH, 'deck', dir], { on })
++  const r = await shExec(LIST_SH, [posixPath(dir)], { on })
+   if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot list this folder'))
+   const f = r.stdout.split('\0')
+   const out = []
+@@ -174,15 +175,16 @@ export class Files {
+   }
+ 
+   submitPath(cx) {
+-    const raw = this.pathInput.value().trim()
+-    const p = (raw.replace(/^~(?=\/|$)/, this.on ? '~' : home()).replace(/\/+$/, '') || '/')
++    const raw = posixPath(this.pathInput.value().trim().replace(/^~(?=\/|\\|$)/, this.on ? '~' : posixPath(home())))
++    let p = raw.replace(/\/+$/, '') || '/'
++    if (/^[A-Za-z]:$/.test(p)) p += '/'
+     const key = this.key
+     cx.spawn(async (cx) => {
+-      const r = await exec('sh', ['-c', 'cd "$1" 2>/dev/null && pwd', 'deck', p.startsWith('~') ? p.replace(/^~/, '$HOME') : p], { on: this.on }).catch(() => null)
++      const r = await shExec('cd "$1" 2>/dev/null && (pwd -W 2>/dev/null || pwd)', [p.startsWith('~') ? p.replace(/^~/, '$HOME') : p], { on: this.on }).catch(() => null)
+       if (this.key !== key) return
+       if (r?.code === 0 && r.stdout.trim()) {
+         this.editing = false
+-        this.goRoot(r.stdout.trim(), cx)
++        this.goRoot(posixPath(r.stdout.trim()), cx)
+       } else {
+         this.pathError = tr("Can't open {path}", { path: p })
+         cx.notify()
+@@ -531,7 +533,7 @@ export class Files {
+     const key = this.key
+     const on = this.on
+     cx.spawn(async (cx) => {
+-      const r = await exec('sh', ['-c', RENAME_ENTRY_SH, 'deck', entry.path, target], { on })
++      const r = await shExec(RENAME_ENTRY_SH, [entry.path, target], { on })
+         .catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }))
+       if (r.code !== 0) {
+         notify({ title: tr('Move failed'), body: opReason(r.stderr.trim() || tr('Move failed')), level: 'error' })
+@@ -575,7 +577,7 @@ export class Files {
+     cx.spawn(async (cx) => {
+       try {
+         if (op.kind === 'rename') {
+-          const r = await exec('sh', ['-c', RENAME_ENTRY_SH, 'deck', op.entry.path, target], { on })
++          const r = await shExec(RENAME_ENTRY_SH, [op.entry.path, target], { on })
+           if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Rename failed'))
+           if (this.key !== key) return
+           this.op = null
+@@ -589,7 +591,7 @@ export class Files {
+           this.say(on ? tr('Renamed to {name} on {machine}', { name: v.name, machine: on }) : tr('Renamed to {name}', { name: v.name }), cx)
+         } else {
+           const isDir = op.kind === 'new-folder'
+-          const r = await exec('sh', ['-c', CREATE_ENTRY_SH, 'deck', target, isDir ? '1' : '0'], { on })
++          const r = await shExec(CREATE_ENTRY_SH, [target, isDir ? '1' : '0'], { on })
+           if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Create failed'))
+           if (this.key !== key) return
+           this.op = null
+@@ -619,7 +621,7 @@ export class Files {
+     this.pendingConfirm = { kind: 'delete', token, entry }
+     const rel = relative(this.root ?? '', entry.path) + (entry.dir ? '/' : '')
+     openOverlay({
+-      mod: 'deck',
++      mod: 'deck2',
+       kind: 'dialog',
+       width: 400,
+       height: 184,
+@@ -646,7 +648,7 @@ export class Files {
+     const key = this.key
+     const on = this.on
+     cx.spawn(async (cx) => {
+-      const r = await exec('sh', ['-c', DELETE_ENTRY_SH, 'deck', entry.path], { on }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }))
++      const r = await shExec(DELETE_ENTRY_SH, [entry.path], { on }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }))
+       if (r.code !== 0) {
+         notify({ title: tr("Couldn't delete {name}", { name: entry.name }), body: r.stderr.trim() || tr('Delete failed'), level: 'error' })
+         return
+@@ -729,7 +731,7 @@ export class Files {
+ 
+   openMenu(items) {
+     const h = items.reduce((n, i) => n + (i.sep ? 9 : i.header ? 24 : 28), 12)
+-    openOverlay({ mod: 'deck', kind: 'popup', width: 250, height: h, props: { menu: 'items', items } })
++    openOverlay({ mod: 'deck2', kind: 'popup', width: 250, height: h, props: { menu: 'items', items } })
+   }
+ 
+   /** Copies `path` from machine `on` to this computer's Downloads. The menu hands it here: its popup closes first. */
+@@ -737,10 +739,10 @@ export class Files {
+     const name = `${basename(path)}${dir ? '/' : ''}`
+     this.say(tr('Downloading {name}…', { name }), cx)
+     cx.spawn(async () => {
+-      const r = await exec('sh', ['-c', DOWNLOAD_SH, 'deck', on, path, dir ? '1' : '0', `${home()}/Downloads`], { timeout: 620_000 })
++      const r = await shExec(DOWNLOAD_SH, [on, posixPath(path), dir ? '1' : '0', `${posixPath(home())}/Downloads`], { timeout: 620_000, on: null })
+         .catch((e) => ({ code: 1, stdout: '', stderr: String(e?.message ?? e) }))
+       if (r.code === 0) {
+-        notify({ title: tr('Downloaded {name}', { name }), body: tildify(r.stdout.trim(), home()), level: 'success', timeout: 4000 })
++        notify({ title: tr('Downloaded {name}', { name }), body: tildify(r.stdout.trim(), posixPath(home())), level: 'success', timeout: 4000 })
+       } else {
+         const why = r.stderr.trim().split('\n').pop() || tr('Copying from {machine} failed.', { machine: on })
+         notify({ title: tr("Couldn't download {name}", { name }), body: why, level: 'error' })
+@@ -857,14 +859,14 @@ export class Files {
+ 
+   toolbar(t, rows, cx) {
+     const root = this.root ?? '/'
+-    const homeDir = this.on ? this.homes[this.on] : home()
++    const homeDir = this.on ? this.homes[this.on] : posixPath(home())
+     const createDir = targetCreateDir(this.root, this.sel, rows)
+     const createRel = createDir && createDir !== this.root ? `${relative(this.root, createDir)}/` : null
+     // The crumbs are mono: each character is 0.6em wide, so what fits is known before drawing.
+     const ch = 11.5 * 0.6
+     const fixed = 8 + (this.on ? [...this.on].length * 10.5 * 0.6 + 33 : 0)
+     // No "/" after the root crumb.
+-    const sepBefore = (list, i) => i > 0 && list[i - 1]?.path !== '/'
++    const sepBefore = (list, i) => i > 0 && list[i - 1]?.path !== '/' && !/^[A-Za-z]:\/$/.test(list[i - 1]?.path ?? '')
+     const measure = (list) => list.reduce((w, c, i) => w + (i ? 2 : 0) + ([...(c?.text ?? '…')].length * ch + 6)
+       + (sepBefore(list, i) ? ch + 2 : 0), fixed)
+     const { shown, hidden, tight } = foldCrumbs(pathCrumbs(root, homeDir), this.crumbsW ?? Infinity, measure)
+diff --git a/mods/deck2/filetab.js b/mods/deck2/filetab.js
+index 8caab50..120d35e 100644
+--- a/mods/deck2/filetab.js
++++ b/mods/deck2/filetab.js
+@@ -15,7 +15,7 @@ export function openFileTab(path, on, root, select = (id) => run('tab.select', {
+   const space = spaces().find((s) => s.active)
+   const tabs = space?.tabs ?? []
+   const known = shared(FILE_TABS) ?? {}
+-  const holds = (tab) => panes().some((p) => p.tab === tab.id && p.mod === 'deck')
++  const holds = (tab) => panes().some((p) => p.tab === tab.id && p.mod === 'deck2')
+   const same = (f) => f && f.path === path && (f.on ?? null) === (on ?? null)
+   const open = tabs.find((tb) => holds(tb) && same(known[`${space?.id}\0${tb.name}`]))
+   if (open) return select(open.id)
+@@ -23,5 +23,5 @@ export function openFileTab(path, on, root, select = (id) => run('tab.select', {
+   const taken = tabs.some((tb) => tb.name === basename(path) && holds(tb))
+   const name = taken ? `${basename(path)} · ${basename(parentDir(path))}` : basename(path)
+   setShared(FILE_TABS, Object.fromEntries([...Object.entries(known), [`${space?.id}\0${name}`, { path, on: on ?? null }]].slice(-50)))
+-  run('tab.new', { name, mod: 'deck', props: { part: 'file', path, on: on ?? null, root, space: space?.id ?? null, tabName: name } })
++  run('tab.new', { name, mod: 'deck2', props: { part: 'file', path, on: on ?? null, root, space: space?.id ?? null, tabName: name } })
+ }
+diff --git a/mods/deck2/lib/collect.js b/mods/deck2/lib/collect.js
+index d906a79..32b58a7 100644
+--- a/mods/deck2/lib/collect.js
++++ b/mods/deck2/lib/collect.js
+@@ -20,6 +20,8 @@ import { parseHeartbeat, parseAntigravityHeartbeat } from './usage.js'
+  */
+ export const USAGE_SH = String.raw`kind=$1 cwd=$2 pid=$3 last=$4 prog=$5
+ f= name=
++# Windows paths are written with doubled backslashes inside JSON logs.
++cwdq=$(printf %s "$cwd" | sed 's/\\/\\\\/g')
+ envof() {
+   { if [ -r "/proc/$1/environ" ]; then tr '\0' '\n' < "/proc/$1/environ"; else ps -wwE -p "$1" -o command= 2>/dev/null | tr ' ' '\n'; fi; } | grep "^$2=" | head -n 1 | sed "s/^$2=//"
+ }
+@@ -77,14 +79,14 @@ if [ "$kind" = claude ]; then
+   walk "$cpid $pid" 4 metaof
+   if [ -z "$meta" ] && [ -z "$chat" ]; then
+     meta=$(ls -t "$cfg"/sessions/*.json 2>/dev/null | while IFS= read -r m; do
+-      grep -qF "\"cwd\":\"$cwd\"" "$m" && { printf %s "$m"; break; }
++      { grep -qF "\"cwd\":\"$cwd\"" "$m" || grep -qF "\"cwd\":\"$cwdq\"" "$m"; } && { printf %s "$m"; break; }
+     done)
+   fi
+   sid=
+   if [ -n "$meta" ]; then
+     sid=$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' "$meta" | head -n 1)
+     name=$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' "$meta" | head -n 1)
+-    mc=$(sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p' "$meta" | head -n 1)
++    mc=$(sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p' "$meta" | head -n 1 | sed 's/\\\\/\\/g')
+     [ -n "$mc" ] && cwd=$mc
+   fi
+   [ -n "$sid" ] || sid=$csid
+@@ -130,7 +132,7 @@ elif [ "$kind" = antigravity ]; then
+   fi
+   if [ -z "$cid" ] && [ -d "$ag/deck-heartbeats" ]; then
+     cid=$(ls -t "$ag"/deck-heartbeats/*.json 2>/dev/null | head -n 20 | while IFS= read -r hb; do
+-      grep -qF "\"cwd\":\"$cwd\"" "$hb" && { basename "$hb" .json; break; }
++      { grep -qF "\"cwd\":\"$cwd\"" "$hb" || grep -qF "\"cwd\":\"$cwdq\"" "$hb"; } && { basename "$hb" .json; break; }
+     done)
+   fi
+   if [ -n "$cid" ]; then
+@@ -164,7 +166,7 @@ else
+   [ -n "$cand" ] && [ -f "$cand" ] && f=$cand
+   if [ -z "$f" ]; then
+     f=$(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 80 | while IFS= read -r g; do
+-      head -c 20000 "$g" | head -n 1 | grep -qF "\"cwd\":\"$cwd\"" && { printf %s "$g"; break; }
++      head -c 20000 "$g" | head -n 1 | { grep -qF "\"cwd\":\"$cwd\"" || grep -qF "\"cwd\":\"$cwdq\""; } && { printf %s "$g"; break; }
+     done)
+   fi
+ fi
+diff --git a/mods/deck2/lib/de.js b/mods/deck2/lib/de.js
+index 878a7f8..65dfd1b 100644
+--- a/mods/deck2/lib/de.js
++++ b/mods/deck2/lib/de.js
+@@ -287,6 +287,11 @@ export const DE = {
+   default: 'Standard',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': 'Neben diesem Tab in {folder}, gleicher Branch, gleiche Dateien. Nichts wird kopiert: Beide Agenten arbeiten im selben Checkout.',
+   Context: 'Kontext',
++  Activity: 'Aktivität',
++  Space: 'Space',
++  'Other spaces': 'Andere Spaces',
++  'Working sub-agents': 'Laufende Sub-Agenten',
++  '{n} sub-agents': '{n} Sub-Agenten',
+   tokens: 'Tokens',
+   '{address} is still working. The handoff covers what it has done so far.': '{address} arbeitet noch. Die Übergabe umfasst den bisherigen Stand.',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address} wartet auf Sie. Was als Nächstes anstand, geht als letzter Eintrag mit.',
+diff --git a/mods/deck2/lib/es.js b/mods/deck2/lib/es.js
+index 0d8ed0c..6c84a4d 100644
+--- a/mods/deck2/lib/es.js
++++ b/mods/deck2/lib/es.js
+@@ -287,6 +287,11 @@ export const ES = {
+   default: 'predeterminado',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': 'Junto a esta pestaña en {folder}, misma rama y mismos archivos. No se copia nada: ambos agentes trabajan sobre el mismo checkout.',
+   Context: 'Contexto',
++  Activity: 'Actividad',
++  Space: 'Espacio',
++  'Other spaces': 'Otros espacios',
++  'Working sub-agents': 'Subagentes en curso',
++  '{n} sub-agents': '{n} subagentes',
+   tokens: 'tokens',
+   '{address} is still working. The handoff covers what it has done so far.': '{address} sigue trabajando. El traspaso incluye lo que ha hecho hasta ahora.',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address} te está esperando. Lo que iba a hacer se incluye como último elemento.',
+diff --git a/mods/deck2/lib/format.js b/mods/deck2/lib/format.js
+index e4825db..5b189f3 100644
+--- a/mods/deck2/lib/format.js
++++ b/mods/deck2/lib/format.js
+@@ -112,14 +112,23 @@ export function natural(a, b) {
+ /** 1234567 → "1,234,567" (no Intl in Herdr's runtime). */
+ export const num = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+ 
+-/** A folder as path crumbs: from ~ when it sits under `home`, else from /. */
++/** A folder as path crumbs: from ~ when it sits under `home`, else from / (or from the drive on Windows). */
+ export function pathCrumbs(root, home) {
+-  const base = home && (root === home || root.startsWith(home + '/')) ? home : ''
+-  return [
+-    { text: base ? '~' : '/', path: base || '/' },
+-    ...root.slice(base.length).split('/').filter(Boolean)
+-      .map((s, i, a) => ({ text: s, path: base + '/' + a.slice(0, i + 1).join('/') })),
+-  ]
++  const r = String(root ?? '/')
++  const drive = r.match(/^[A-Za-z]:\//)?.[0] ?? null
++  const rest = drive ? r.slice(3) : r
++  const inHome = Boolean(home) && (r === home || r.startsWith(home + '/'))
++  const first = inHome
++    ? { text: '~', path: home }
++    : drive
++      ? { text: drive.slice(0, 2), path: drive }
++      : { text: '/', path: '/' }
++  const tail = (inHome ? r.slice(home.length) : rest).split('/').filter(Boolean)
++    .map((s, i, a) => {
++      const rel = a.slice(0, i + 1).join('/')
++      return { text: s, path: inHome ? `${home}/${rel}` : drive ? drive + rel : `/${rel}` }
++    })
++  return [first, ...tail]
+ }
+ 
+ /**
+diff --git a/mods/deck2/lib/fr.js b/mods/deck2/lib/fr.js
+index b65b3e9..16f215f 100644
+--- a/mods/deck2/lib/fr.js
++++ b/mods/deck2/lib/fr.js
+@@ -287,6 +287,11 @@ export const FR = {
+   default: 'par défaut',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': 'À côté de cet onglet, dans {folder}, même branche et mêmes fichiers. Rien n’est copié : les deux agents travaillent sur la même copie de travail.',
+   Context: 'Contexte',
++  Activity: 'Activité',
++  Space: 'Espace',
++  'Other spaces': 'Autres espaces',
++  'Working sub-agents': 'Sous-agents en cours',
++  '{n} sub-agents': '{n} sous-agents',
+   tokens: 'tokens',
+   '{address} is still working. The handoff covers what it has done so far.': '{address} travaille encore. Le transfert couvre ce qu’il a fait jusqu’ici.',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address} vous attend. Ce qu’il s’apprêtait à faire est joint en dernier élément.',
+diff --git a/mods/deck2/lib/ja.js b/mods/deck2/lib/ja.js
+index f49bc75..2edefcc 100644
+--- a/mods/deck2/lib/ja.js
++++ b/mods/deck2/lib/ja.js
+@@ -287,6 +287,11 @@ export const JA = {
+   default: 'デフォルト',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': 'このタブの隣、{folder} で起動します。ブランチもファイルも同じです。何もコピーされないため、両方の Agent が同じチェックアウトで作業します。',
+   Context: 'コンテキスト',
++  Activity: 'アクティビティ',
++  Space: 'スペース',
++  'Other spaces': 'その他のスペース',
++  'Working sub-agents': '実行中のサブエージェント',
++  '{n} sub-agents': 'サブエージェント {n} 個',
+   tokens: 'token',
+   '{address} is still working. The handoff covers what it has done so far.': '{address} はまだ作業中です。引き継ぐのはここまでの作業内容です。',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address} はあなたの対応を待っています。実行しようとしていた内容は最後の項目として引き継がれます。',
+diff --git a/mods/deck2/lib/ko.js b/mods/deck2/lib/ko.js
+index b546214..c302f09 100644
+--- a/mods/deck2/lib/ko.js
++++ b/mods/deck2/lib/ko.js
+@@ -287,6 +287,11 @@ export const KO = {
+   default: '기본값',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': '이 탭 옆, {folder}에서 같은 브랜치와 같은 파일로 시작합니다. 아무것도 복사하지 않으므로 두 Agent가 같은 체크아웃에서 작업합니다.',
+   Context: '컨텍스트',
++  Activity: '활동',
++  Space: '공간',
++  'Other spaces': '기타 공간',
++  'Working sub-agents': '실행 중인 하위 에이전트',
++  '{n} sub-agents': '하위 에이전트 {n}개',
+   tokens: 'token',
+   '{address} is still working. The handoff covers what it has done so far.': '{address}은(는) 아직 작업 중입니다. 핸드오프에는 지금까지 한 작업만 포함됩니다.',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address}이(가) 응답을 기다리고 있습니다. 하려던 작업은 마지막 항목으로 함께 전달됩니다.',
+diff --git a/mods/deck2/lib/ru.js b/mods/deck2/lib/ru.js
+index 7de6b56..5cd1203 100644
+--- a/mods/deck2/lib/ru.js
++++ b/mods/deck2/lib/ru.js
+@@ -287,6 +287,11 @@ export const RU = {
+   default: 'по умолчанию',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': 'Рядом с этой вкладкой, в {folder}: та же ветка и те же файлы. Ничего не копируется — оба агента работают с одной рабочей копией.',
+   Context: 'Контекст',
++  Activity: 'Активность',
++  Space: 'Пространство',
++  'Other spaces': 'Другие пространства',
++  'Working sub-agents': 'Работающие субагенты',
++  '{n} sub-agents': 'Субагентов: {n}',
+   tokens: 'токенов',
+   '{address} is still working. The handoff covers what it has done so far.': '{address} ещё работает. Передаётся только то, что уже сделано.',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address} ждёт вас. Запланированное действие будет передано последним элементом.',
+diff --git a/mods/deck2/lib/zh.js b/mods/deck2/lib/zh.js
+index 8f71fb9..5a9a4e2 100644
+--- a/mods/deck2/lib/zh.js
++++ b/mods/deck2/lib/zh.js
+@@ -287,6 +287,11 @@ export const ZH = {
+   default: '默认',
+   'Beside this tab in {folder}, same branch and files. Nothing is copied: both agents work on the same checkout.': '在这个标签页旁边，位于 {folder}，同一个分支和同一份文件。不会复制任何东西：两个 Agent 改的是同一份代码。',
+   Context: '上下文',
++  Activity: '活动',
++  Space: '空间',
++  'Other spaces': '其他空间',
++  'Working sub-agents': '运行中的子代理',
++  '{n} sub-agents': '{n} 个子代理',
+   tokens: 'token',
+   '{address} is still working. The handoff covers what it has done so far.': '{address} 还在工作。交接内容只包括它到目前为止做的事。',
+   '{address} is waiting for you. What it was about to do goes along as the last item.': '{address} 正在等你。它正要做的事会作为最后一条一起带过去。',
+diff --git a/mods/deck2/menu.js b/mods/deck2/menu.js
+index b8c60ce..5b3f87b 100644
+--- a/mods/deck2/menu.js
++++ b/mods/deck2/menu.js
+@@ -4,6 +4,7 @@ import { h_flex, v_flex } from 'gpui-base'
+ import { props, closeOverlay, run, exec, setShared, notify } from 'herdr'
+ import { palette, MONO, icon, tr } from './ui.js'
+ import { insertIntoTerminal, requestFile } from './nav.js'
++import { revealPath } from './shell.js'
+ 
+ /**
+  * An item's `do`:
+@@ -23,7 +24,7 @@ async function perform(action, cx) {
+   else if ('run' in action) run(action.run, action.args ?? {})
+   else if ('shared' in action) setShared(action.shared, { ...action.value, at: Date.now() })
+   else if ('file' in action) requestFile(action.file, action.on)
+-  else if ('reveal' in action) await exec('open', ['-R', action.reveal]).catch(() => exec('xdg-open', [action.reveal.replace(/\/[^/]*$/, '') || '/']))
++  else if ('reveal' in action) await revealPath(action.reveal)
+ }
+ 
+ export class Menu {
+diff --git a/mods/deck2/mod.json b/mods/deck2/mod.json
+index 0290fee..52fcd00 100644
+--- a/mods/deck2/mod.json
++++ b/mods/deck2/mod.json
+@@ -1,11 +1,45 @@
+ {
+   "place": "none",
+   "palette": [
+-    { "title": "Deck: Files", "command": "deck.files", "words": "panel tree" },
+-    { "title": "Deck: Git", "command": "deck.git", "words": "panel diff graph history" },
+-    { "title": "Deck: Agent", "command": "deck.agent", "words": "panel usage context limits" },
+-    { "title": "Deck: Browser", "command": "deck.browser", "words": "web remote chrome google" },
+-    { "title": "Deck: Toggle agents column", "command": "deck.left", "words": "sidebar" },
+-    { "title": "Deck: Toggle panel", "command": "deck.right", "words": "sidebar files git" }
++    {
++      "title": "Deck 2: Files",
++      "command": "deck2.files",
++      "words": "panel tree"
++    },
++    {
++      "title": "Deck 2: Git",
++      "command": "deck2.git",
++      "words": "panel diff graph history"
++    },
++    {
++      "title": "Deck 2: Agent",
++      "command": "deck2.agent",
++      "words": "panel usage context limits"
++    },
++    {
++      "title": "Deck 2: Activity",
++      "command": "deck2.activity",
++      "words": "panel agent turns tools steps"
++    },
++    {
++      "title": "Deck 2: Context",
++      "command": "deck2.context",
++      "words": "panel cache tokens context"
++    },
++    {
++      "title": "Deck 2: Browser",
++      "command": "deck2.browser",
++      "words": "web remote chrome google"
++    },
++    {
++      "title": "Deck 2: Toggle agents column",
++      "command": "deck2.left",
++      "words": "sidebar"
++    },
++    {
++      "title": "Deck 2: Toggle panel",
++      "command": "deck2.right",
++      "words": "sidebar files git"
++    }
+   ]
+ }
+diff --git a/mods/deck2/nav.js b/mods/deck2/nav.js
+index 1b1d3e3..bac6fc2 100644
+--- a/mods/deck2/nav.js
++++ b/mods/deck2/nav.js
+@@ -1,11 +1,16 @@
+ // Moving between the deck's parts: layout nodes, the panel's pages, and hand-offs between parts.
+ import { layout, run, setShared, shared, focused, panes, agents, spaces, theme, settings } from 'herdr'
+ import { ACCENT_KEY, isLightTheme, layoutMatchesAccent, withLayoutAccent } from './lib/theme.js'
++import { posixPath } from './shell.js'
++import { chatIdOf, PANES_KEY } from './lib/modes.js'
++import { load, save } from './kit.js'
+ 
+ export const PANELS = [
+   { id: 'files', node: 'deck-files' },
+   { id: 'git', node: 'deck-git' },
+   { id: 'agent', node: 'deck-agent' },
++  { id: 'activity', node: 'deck-activity' },
++  { id: 'context', node: 'deck-context' },
+ ]
+ 
+ export function findNode(node, id) {
+@@ -28,7 +33,8 @@ export function activePanel() {
+   const root = layout()
+   if (findNode(root, 'deck-right')?.hidden) return null
+   const node = findNode(root, 'deck-panel')?.active
+-  return PANELS.find((p) => p.node === node)?.id ?? 'files'
++  if (!node) return 'files'
++  return PANELS.find((p) => p.node === node)?.id ?? null
+ }
+ 
+ export function showPanel(id) {
+@@ -40,6 +46,49 @@ export function showPanel(id) {
+ 
+ export const toggle = (id) => run('layout.toggle', { id })
+ 
++// Which panel (or none, when the right column was hidden) each space last showed. Keyed by space
++// id; a block id that no longer exists in the stack restores as hidden.
++const PANEL_MEMORY_KEY = 'deck.panels'
++const panelMemory = { key: undefined, pending: null, saved: null }
++
++/** Restores the active space's remembered panel and remembers the current one. */
++export function syncPanelMemory() {
++  const space = spaces().find((s) => s.active)
++  const root = layout()
++  const panel = findNode(root, 'deck-right')
++  const body = findNode(root, 'deck-panel')
++  if (!space || !panel || !body) return
++  panelMemory.saved ??= load(PANEL_MEMORY_KEY, {})
++  const key = space.id
++  const now = panel.hidden ? null : body.active ?? null
++  if (key !== panelMemory.key) {
++    const first = panelMemory.key === undefined
++    panelMemory.key = key
++    panelMemory.pending = null
++    if (!(first && !Object.prototype.hasOwnProperty.call(panelMemory.saved, key))) {
++      const stored = panelMemory.saved[key]
++      const want = body.children?.some((c) => c.id === stored) ? stored : null
++      if (want !== now) {
++        panelMemory.pending = { want, until: Date.now() + 1000 }
++        if (want) {
++          run('layout.select', { stack: 'deck-panel', child: want })
++          run('layout.show', { id: 'deck-right' })
++        } else run('layout.hide', { id: 'deck-right' })
++        return
++      }
++    }
++  }
++  // Commands are queued: let a restore reach the layout before saving again, or the panel still
++  // on show would overwrite the preference just restored.
++  if (panelMemory.pending) {
++    if (panelMemory.pending.want !== now && Date.now() < panelMemory.pending.until) return
++    panelMemory.pending = null
++  }
++  if (panelMemory.saved[key] === now) return
++  panelMemory.saved[key] = now
++  save(PANEL_MEMORY_KEY, panelMemory.saved)
++}
++
+ const BOARD_OPEN = 'deck.board.open'
+ 
+ /** Whether the pinned Agent board tab is open across spaces. */
+@@ -111,6 +160,14 @@ export function selectedAgent() {
+ export function pickAgent(a) {
+   setShared('deck.agent', a.address)
+   showMain()
++  // A chat agent's terminal is its hidden bridge host: pick the chat pane beside it, not the log terminal.
++  const chat = chatIdOf(a.argv)
++  const chatPane = chat ? Object.entries(shared(PANES_KEY) ?? {}).find(([, id]) => id === chat)?.[0] ?? null : null
++  if (chatPane) {
++    run('pane.focus', { pane: chatPane })
++    if (!panes().find((p) => p.pane === chatPane)?.zoomed) run('pane.zoom', { pane: chatPane })
++    return
++  }
+   if (a.pane) run('pane.focus', { pane: a.pane })
+   else run('terminal.peek', { terminal: a.address })
+ }
+@@ -120,7 +177,7 @@ export function here() {
+   const f = focused()
+   const space = spaces().find((s) => s.active) ?? (f?.space ? spaces().find((s) => s.id === f.space) : null)
+   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null
+-  return { space: space?.id ?? f?.space ?? null, on: space?.machine ?? null, cwd: pane?.cwd || f?.cwd || space?.folder || null }
++  return { space: space?.id ?? f?.space ?? null, on: space?.machine ?? null, cwd: posixPath(pane?.cwd || f?.cwd || space?.folder || null) }
+ }
+ 
+ /** The folder picked in Files for a space, or null: the terminal's folder. Git always shows the terminal's. */
+diff --git a/mods/deck2/newmenu.js b/mods/deck2/newmenu.js
+index 819bb3a..36e5569 100644
+--- a/mods/deck2/newmenu.js
++++ b/mods/deck2/newmenu.js
+@@ -15,7 +15,7 @@ import { MODES_KEY, PANES_KEY, chatIdOf, readModes } from './lib/modes.js'
+ const KNOWN = 'new-menu.agents'
+ 
+ /** Overlay spec for the "+" button in the tab bar (extra headroom for the popup frame). */
+-export const newMenuSpec = () => ({ mod: 'deck', kind: 'popup', width: MENU_WIDTH, height: MAX_HEIGHT + 16, props: { part: 'newmenu' } })
++export const newMenuSpec = () => ({ mod: 'deck2', kind: 'popup', width: MENU_WIDTH, height: MAX_HEIGHT + 16, props: { part: 'newmenu' } })
+ 
+ function shortcut(name) {
+   const k = keys().find((b) => b.section === 'global' && b.action === name)
+@@ -98,14 +98,14 @@ export class NewMenu {
+     const startBrowser = () => openBrowserTab({ space: space?.id, machine: space?.machine ?? null })
+     const startAgent = (agent) => {
+       // A chat pane has no cwd. Inherit the folder of its own bridge, as shown in the pane header.
+-      const chat = pane?.mod === 'deck-chat' ? shared(PANES_KEY)?.[pane.pane] : null
++      const chat = pane?.mod === 'deck-chat2' ? shared(PANES_KEY)?.[pane.pane] : null
+       const host = chat && terminals().find((t) => chatIdOf(t.argv) === chat)
+       const chatCwd = host && (host.foreground?.cwd || all.find((p) => p.terminal === host.address)?.cwd || host.cwd)
+       showMain()
+       // The deck-chat pane opened as the new tab starts the chat there and then takes the tab.
+       if (agent.source === 'builtin' && readModes(shared(MODES_KEY))[agent.key] === 'chat') {
+         const cwd = chatCwd || folder
+-        run('tab.new', { space: space?.id, mod: 'deck-chat', props: { start: true, kind: agent.key, ...(cwd ? { cwd } : {}) } })
++        run('tab.new', { space: space?.id, mod: 'deck-chat2', props: { start: true, kind: agent.key, ...(cwd ? { cwd } : {}) } })
+       } else run('tab.new', { space: space?.id, argv: agent.run, ...(chatCwd ? { folder: chatCwd } : {}) })
+     }
+     const openWorktree = (action, width, height) => () => openOverlay({
+diff --git a/mods/deck2/pane.js b/mods/deck2/pane.js
+index b6e5c48..f12f95b 100644
+--- a/mods/deck2/pane.js
++++ b/mods/deck2/pane.js
+@@ -28,7 +28,7 @@ export class PaneHead {
+     const t = palette()
+     // A chat pane shows the agent its host terminal runs: the one whose bridge serves the chat this
+     // pane shows (deck-chat keeps which in PANES_KEY).
+-    const chat = p.mod === 'deck-chat' ? (shared(PANES_KEY) ?? {})[p.pane] ?? null : null
++    const chat = p.mod === 'deck-chat2' ? (shared(PANES_KEY) ?? {})[p.pane] ?? null : null
+     const agent = p.program?.agent ? agentList().find((a) => a.pane === p.pane)
+       : chat ? agentList().find((a) => chatIdOf(a.argv) === chat) ?? null : null
+     const machine = machineOf(p.terminal ?? agent?.address ?? p.pane)
+diff --git a/mods/deck2/preview.js b/mods/deck2/preview.js
+index 9f10829..41f52ba 100644
+--- a/mods/deck2/preview.js
++++ b/mods/deck2/preview.js
+@@ -13,6 +13,7 @@ import { BrowserTab } from './browser.js'
+ import { fileUrl } from './lib/browser.js'
+ import { basename, parentDir, relative, fileKind, langOf, bytes, extname } from './lib/format.js'
+ import { writeFileText, utf8ByteLength, remapPath, isPathOrDescendant } from './lib/fileops.js'
++import { shExec, shAdapter, execTool, posixPath } from './shell.js'
+ 
+ const MAX_TEXT = 400_000
+ // Travels back as base64 in one argument: keep it well under ARG_MAX (1 MiB on macOS).
+@@ -141,7 +142,7 @@ export class Preview {
+     else this.mode = 'rendered'
+     cx.spawn(async (cx) => {
+       try {
+-        const r = await exec('wc', ['-c', path], { on })
++        const r = await execTool('wc', ['-c', path], { on })
+         if (this.path !== path) return
+         this.size = Number(r.stdout.trim().split(/\s+/)[0]) || 0
+         if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot read this file'))
+@@ -282,7 +283,7 @@ export class Preview {
+     this.saving = true
+     cx.notify()
+     try {
+-      const res = await writeFileText(exec, target, next, { on })
++      const res = await writeFileText(shAdapter, target, next, { on })
+       if (this.saveSeq !== seq || this.gone) return false
+       if (this.path !== target) {
+         this.saving = false
+@@ -317,18 +318,18 @@ export class Preview {
+ 
+   /** image() draws only from Herdr's folder: copy the picture there first. */
+   async loadPicture(path, on) {
+-    const dir = `${appHome()}/data/deck/preview`
++    const dir = posixPath(`${appHome()}/data/deck/preview`)
+     const name = `${hash(`${on ?? ''}:${path}`)}-${this.size}-${this.picRev}.${extname(path) || 'img'}`
+     const dest = `${dir}/${name}`
+     if (!on) {
+-      const r = await exec('sh', ['-c', 'mkdir -p "$1" && cp "$2" "$3"', 'deck', dir, path, dest])
++      const r = await shExec('mkdir -p "$1" && cp -- "$2" "$3"', [dir, posixPath(path), dest])
+       if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot copy the picture'))
+     } else {
+       if (this.size > MAX_REMOTE_IMAGE) throw new Error(tr('Pictures on {machine} preview up to {max} (this one is {size})', { machine: on, max: bytes(MAX_REMOTE_IMAGE), size: bytes(this.size) }))
+       // From stdin: macOS base64 takes no file argument (it wants -i), GNU's takes no -i.
+-      const b = await exec('sh', ['-c', 'base64 < "$1"', 'deck', path], { on })
++      const b = await shExec('base64 < "$1"', [path], { on })
+       if (b.code !== 0) throw new Error(b.stderr.trim() || tr('Cannot read the picture'))
+-      const r = await exec('sh', ['-c', 'mkdir -p "$1" && printf %s "$2" | base64 -d > "$3"', 'deck', dir, b.stdout.replace(/\s+/g, ''), dest])
++      const r = await shExec('mkdir -p "$1" && printf %s "$2" | base64 -d > "$3"', [dir, b.stdout.replace(/\s+/g, ''), dest], { on: null })
+       if (r.code !== 0) throw new Error(r.stderr.trim() || tr('Cannot keep the picture'))
+     }
+     if (this.path === path) this.picture = `data/deck/preview/${name}`
+@@ -465,7 +466,7 @@ export class FileTab {
+ 
+   /** Finds this FileTab's own tab id so background events never close an unrelated active tab. */
+   findTabId() {
+-    const holds = (tab) => panes().some((p) => p.tab === tab.id && p.mod === 'deck')
++    const holds = (tab) => panes().some((p) => p.tab === tab.id && p.mod === 'deck2')
+     const all = spaces()
+     const targetSpace = this.p.space ? all.find((s) => s.id === this.p.space) : null
+     if (targetSpace && this.p.tabName) {
+diff --git a/mods/deck2/rtabs.js b/mods/deck2/rtabs.js
+index 4515857..5c24723 100644
+--- a/mods/deck2/rtabs.js
++++ b/mods/deck2/rtabs.js
+@@ -1,4 +1,4 @@
+-// The panel's page tabs: 01 Files, 02 Git, 03 Agent.
++// The panel's page tabs: 01 Files, 02 Git, 03 Agent, 04 Activity, 05 Context.
+ import { div } from 'gpui-kit'
+ import { h_flex } from 'gpui-base'
+ import { agents, exec, watchFolder, window, checking } from 'herdr'
+@@ -94,7 +94,7 @@ export class PanelTabs {
+         .on_mouse_down('left', (_e, cx) => cx.stop_propagation())
+         .on_click(() => showPanel(p.id))
+         .child(div().text_color(t.dim).child(String(i + 1).padStart(2, '0')))
+-        .child({ files: tr('Files'), git: tr('Git'), agent: tr('Agent') }[p.id].toUpperCase())
++        .child({ files: tr('Files'), git: tr('Git'), agent: tr('Agent'), activity: tr('Activity'), context: tr('Context') }[p.id].toUpperCase())
+         .when(p.id === 'git' && changes > 0, (el) => el.child(div().px(4).py(2).rounded(4).bg(t.accent).text_color(t.accent_foreground).text_size(10).child(String(changes))))
+         .when(p.id === 'agent' && blocked > 0, (el) => el.child(div().size(6).rounded_full().bg(t.blocked)))
+         .when(on === p.id, (el) => el.child(div().absolute().bottom(0).left(0).right(0).h(2).bg(t.accent)))))
+diff --git a/mods/deck2/settings.js b/mods/deck2/settings.js
+index 91614b4..79756b1 100644
+--- a/mods/deck2/settings.js
++++ b/mods/deck2/settings.js
+@@ -16,7 +16,7 @@ const SECTIONS = ['appearance', 'agents', 'chat', 'language']
+ 
+ /** Opens the dialog (from the left column's footer, or from NewMenu's Configure button). */
+ export const deckSettingsSpec = ({ section = 'appearance', machine = null } = {}) => ({
+-  mod: 'deck',
++  mod: 'deck2',
+   kind: /** @type {'dialog'} */ ('dialog'),
+   width: 820,
+   height: 580,
+diff --git a/mods/deck2/shell.js b/mods/deck2/shell.js
+new file mode 100644
+index 0000000..577ed4a
+--- /dev/null
++++ b/mods/deck2/shell.js
+@@ -0,0 +1,126 @@
++// Running Deck's POSIX shell scripts on this computer. On Windows the app's PATH has no `sh`,
++// so the shell comes from Git for Windows (found next to `git`), and paths are kept in a
++// forward-slash, drive-letter form ("D:/work/Note") so the path helpers and scripts work alike.
++import { exec, window, appHome, writeTextFile } from 'herdr'
++
++export function isWindows() {
++  try {
++    return window()?.platform === 'windows'
++  } catch {
++    return false
++  }
++}
++
++/** Windows path → forward slashes ("D:/work/Note"), the form Deck's paths use everywhere. */
++export function posixPath(p) {
++  if (typeof p !== 'string' || !p) return p
++  if (!isWindows()) return p
++  let s = p.replace(/\\/g, '/')
++  if (s.length > 2) s = s.replace(/\/+$/, '')
++  if (/^[A-Za-z]:$/.test(s)) s += '/'
++  return s
++}
++
++/** Git Bash/MSYS path → Windows drive path ("/c/Users/x" → "C:/Users/x"), for text shown to people. */
++export function msysToWin(p) {
++  if (typeof p !== 'string') return p
++  const m = p.match(/^\/([A-Za-z])(\/.*)?$/)
++  return m ? `${m[1].toUpperCase()}:${m[2] ?? '/'}` : p
++}
++
++const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
++
++let shPromise = null
++
++async function resolveSh() {
++  const candidates = []
++  try {
++    const r = await exec('git', ['--exec-path'])
++    if (r.code === 0) {
++      const p = r.stdout.trim().replace(/\\/g, '/')
++      const m = p.match(/^(.*?)\/(?:mingw64\/)?libexec\/git-core\/?$/)
++      if (m) candidates.push(`${m[1]}/bin/sh.exe`, `${m[1]}/usr/bin/sh.exe`)
++    }
++  } catch {
++    // no git on PATH: try the usual install folders below
++  }
++  candidates.push(
++    'C:/Program Files/Git/bin/sh.exe',
++    'C:/Program Files/Git/usr/bin/sh.exe',
++    'C:/Program Files (x86)/Git/bin/sh.exe',
++  )
++  for (const c of candidates) {
++    try {
++      const r = await exec(c, ['-c', 'exit 0'])
++      if (r.code === 0) return c
++    } catch {
++      // try the next one
++    }
++  }
++  return null
++}
++
++function shPath() {
++  if (!shPromise) shPromise = resolveSh()
++  return shPromise
++}
++
++// Windows command-line quoting mangles quotes and backslashes in arguments (awk programs,
++// script text, Windows paths), so on this computer the script is written to a file and the
++// arguments become single-quoted positional parameters inside it.
++const written = new Map()
++function scriptKey(s) {
++  let h = 0x811c9dc5
++  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
++  return `${h.toString(36)}-${s.length.toString(36)}`
++}
++async function scriptFile(script, args, sh) {
++  const body = (args.length ? `set -- ${args.map(quote).join(' ')}\n` : '') + script
++  const key = scriptKey(body)
++  if (written.has(key)) return written.get(key)
++  const dir = posixPath(`${appHome()}/data/deck/sh`)
++  const file = `${dir}/${key}.sh`
++  await exec(sh, ['-c', `mkdir -p ${quote(dir)}`]).catch(() => {})
++  try {
++    await writeTextFile(file, body, null)
++  } catch {
++    // Another call wrote the same script first; the name is its content hash.
++  }
++  written.set(key, file)
++  return file
++}
++
++/**
++ * `sh -c SCRIPT deck ...args`, run on this computer (on: null) or a remote machine.
++ * On Windows this computer uses Git's sh.exe by absolute path.
++ */
++export async function shExec(script, args = [], opts = {}) {
++  if (!opts.on && isWindows()) {
++    const p = await shPath()
++    if (p) return exec(p, [await scriptFile(script, args, p)], opts)
++  }
++  return exec('sh', ['-c', script, 'deck', ...args], opts)
++}
++
++/** Drop-in for `exec` passed to helpers that call `execFn('sh', ['-c', script, 'deck', ...args])`. */
++export const shAdapter = (cmd, args = [], opts = {}) => {
++  if (cmd === 'sh' && args[0] === '-c') return shExec(args[1], args.slice(3), opts)
++  return exec(cmd, args, opts)
++}
++
++/** A small POSIX tool (wc, tail, head) run through the shell on Windows, directly elsewhere. */
++export async function execTool(cmd, args = [], opts = {}) {
++  if (!opts.on && isWindows()) {
++    return shExec(`${cmd} ${args.map(quote).join(' ')}`, [], opts)
++  }
++  return exec(cmd, args, opts)
++}
++
++/** Opens the system file manager with `path` revealed (this computer only). */
++export async function revealPath(path) {
++  if (isWindows()) {
++    const w = String(path).replace(/\//g, '\\')
++    return exec('explorer', [`/select,${w}`]).catch(() => exec('explorer', [w.replace(/\\[^\\]*$/, '')]))
++  }
++  return exec('open', ['-R', path]).catch(() => exec('xdg-open', [path.replace(/\/[^/]*$/, '') || '/']))
++}
+diff --git a/mods/deck2/side.js b/mods/deck2/side.js
+index ebd57cc..31085b2 100644
+--- a/mods/deck2/side.js
++++ b/mods/deck2/side.js
+@@ -31,7 +31,7 @@ export class Head {
+     const t = palette()
+     const hint = shortcut(keys().find((k) => k.action === 'app.palette')?.keys, window()?.platform === 'macos')
+     return h_flex().id('deck-head').size_full().pl(lightsRoom() || 10).pr(8).gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+-      .child(herdrMark(t, 28, (px) => svg('mods/deck/icons/mark-prompt.svg').size(px)).id('head-mark').tooltip('Herdr'))
++      .child(herdrMark(t, 28, (px) => svg('mods/deck2/icons/mark-prompt.svg').size(px)).id('head-mark').tooltip('Herdr'))
+       .child(h_flex().id('head-search').flex_1().min_w(0).h(28).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.line2).bg(t.panel2)
+         .text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+         .tooltip(tr('Command palette'))
+diff --git a/mods/deck2/tabs.js b/mods/deck2/tabs.js
+index 012fb97..b1f8172 100644
+--- a/mods/deck2/tabs.js
++++ b/mods/deck2/tabs.js
+@@ -3,7 +3,7 @@ import { div } from 'gpui-kit'
+ import { h_flex, ScrollHandle } from 'gpui-base'
+ import { spaces, panes, agents, machines, shared, run, openOverlay, nextCommand, checking, window } from 'herdr'
+ import { palette, MONO, icon, dot, lightsRoom, windowButtons, tr } from './ui.js'
+-import { boardActive, boardOpen, needsLayoutAccentSync, onBoardStage, selectTab, shown, showBoard, showMain, showPanel, syncLayoutAccent, toggle } from './nav.js'
++import { boardActive, boardOpen, needsLayoutAccentSync, onBoardStage, selectTab, shown, showBoard, showMain, showPanel, syncLayoutAccent, syncPanelMemory, toggle } from './nav.js'
+ import { newMenuSpec } from './newmenu.js'
+ import { BROWSER_TABS, browserTabKey, openBrowserTab } from './browser.js'
+ import { reconcileNewTabs } from './lib/order.js'
+@@ -43,6 +43,7 @@ export class Tabs {
+     this.lastTab = null
+     this.leavingBoard = false
+     this.syncingAccent = false
++    this.syncingPanelMemory = false
+     this.tabOrder = checking() ? null : reconcileNewTabs(null, spaces(), machines()).state
+     this.pendingTabMoves = []
+     this.flushingTabMoves = false
+@@ -56,7 +57,7 @@ export class Tabs {
+     cx.spawn(async (cx) => {
+       for (;;) {
+         const c = await nextCommand()
+-        if (c === 'files' || c === 'git' || c === 'agent') showPanel(c)
++        if (c === 'files' || c === 'git' || c === 'agent' || c === 'activity' || c === 'context') showPanel(c)
+         else if (c === 'browser') openBrowserTab()
+         else if (c === 'left') toggle('deck-left')
+         else if (c === 'right') toggle('deck-right')
+@@ -85,6 +86,16 @@ export class Tabs {
+     })
+   }
+ 
++  /** Defers the per-space panel restore/save out of render() when the space or panel changes. */
++  schedulePanelMemory(cx) {
++    if (this.syncingPanelMemory) return
++    this.syncingPanelMemory = true
++    cx.spawn(async () => {
++      this.syncingPanelMemory = false
++      syncPanelMemory()
++    })
++  }
++
+   /** Defers moving newly created tabs to the end of their space out of render(). */
+   scheduleTabMoves(moves, cx) {
+     if (!moves.length) return
+@@ -111,6 +122,7 @@ export class Tabs {
+     if (!checking() && needsLayoutAccentSync()) {
+       this.scheduleSyncAccent(cx)
+     }
++    if (!checking()) this.schedulePanelMemory(cx)
+     const allSpaces = spaces()
+     if (!checking()) {
+       const reconciled = reconcileNewTabs(this.tabOrder, allSpaces, machines())
+diff --git a/mods/deck2/ui.js b/mods/deck2/ui.js
+index 10fffb7..e753d8f 100644
+--- a/mods/deck2/ui.js
++++ b/mods/deck2/ui.js
+@@ -9,7 +9,7 @@ import { MONO, tr } from './kit.js'
+ 
+ export * from './kit.js'
+ 
+-export const icon = (name, size = 15) => svg(`mods/deck/icons/${name}.svg`).size(size).flex_none()
++export const icon = (name, size = 15) => svg(`mods/deck2/icons/${name}.svg`).size(size).flex_none()
+ /** The accent picked in Deck settings (shared, so every part re-renders when it changes). */
+ export const accent = () => getAccent(shared(ACCENT_KEY))
+ /** Per-machine agent entry overrides and custom entries (shared across every part). */
+@@ -108,7 +108,7 @@ export function iconSpecTile(t, spec, size = 18, tip = '') {
+     glyph = div().font_family(MONO).text_size(Math.round(size * (len > 1 ? 0.44 : 0.56))).font_bold().text_color(fg).child(text)
+   } else {
+     const preset = spec?.preset || 'terminal'
+-    glyph = svg(`mods/deck/icons/agent-${preset}.svg`).size(Math.round(size * 0.66)).flex_none().text_color(fg)
++    glyph = svg(`mods/deck2/icons/agent-${preset}.svg`).size(Math.round(size * 0.66)).flex_none().text_color(fg)
+   }
+   return tileBox(t, size, radius, bg, tip).child(glyph)
+ }

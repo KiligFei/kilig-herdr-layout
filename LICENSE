@@ -22,3 +22,6 @@ SOFTWARE.
 
 This license applies only to original files in this repository. Third-party
 software fetched by the installer remains subject to its own license terms.
+Patches in patches/ contain modified portions of third-party projects,
+including herdr-deck (MIT, Copyright (c) 2026 AlphaNoxLuna), which remain
+subject to their original licenses.
