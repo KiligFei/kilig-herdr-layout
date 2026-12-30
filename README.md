@@ -42,7 +42,7 @@
   全局：`Ctrl+Shift+A` 打开 Auto Title，`Ctrl+Shift+I` 打开 better-config，`Ctrl+Shift+S` 打开 better-search。
 
 - Windows 适配：
-  - `patches/herdr-deck-deck2.patch`：在 herdr-deck 的 `deck` / `deck-git` / `deck-browser` / `deck-chat` 上做重命名（`deck2` / `deck-git2` / `deck-browser` / `deck-chat2`）、Windows shell 适配（新增 `shell.js`，用临时脚本调用代替 `sh -c`，Git Bash MSYS 路径转 Windows 路径）、`explorer /select` 替代 `open -R`、聊天 bridge 的 UTF-8 与 Node 启动适配等，以及上面列出的左栏、面板记忆等本地改动。
+  - `patches/herdr-deck-deck2.patch`：在 herdr-deck 的 `deck` / `deck-git` / `deck-browser` / `deck-chat` 上做重命名（`deck2` / `deck-git2` / `deck-browser` / `deck-chat2`）、Windows shell 适配（新增 `shell.js`，用临时脚本调用代替 `sh -c`，Git Bash MSYS 路径转 Windows 路径）、内嵌浏览器的 Windows Chrome 启动与关闭清理适配（查找本机 Chrome/Chromium/Edge/Brave 路径，用 `cygpath` 转换 `--user-data-dir`，兼容 Git Bash 的 `ps` 并在关闭标签时前台强制清理进程和临时目录）、`explorer /select` 替代 `open -R`、聊天 bridge 的 UTF-8 与 Node 启动适配等，以及上面列出的左栏、面板记忆等本地改动。
   - `patches/bettr-reporter-windows.patch`：`report.py` 在 Windows 上用 `msvcrt.locking` 替代 `fcntl`；`activity.py` 把单个 label 的字节上限从 100 KB 降到 24 KB（Windows 命令行 32,767 字符上限）。
   - 安装脚本把 reporter hooks 里的 `python3 -I ~/...` 改写成本机绝对路径的 `python -I ...`。
 - 与旧 Kilig 布局相比，不再安装/使用：`better-tabs`、`better-sidebar`、`session-bar`、`skillshare`、`kilig-icons`、`bettr-pane`、旧 `deck` / `deck-git` / `deck-chat`、`theme/bettr.json` 以及原 Kilig 布局。

@@ -1,12 +1,12 @@
 diff --git a/mods/deck-browser/browser.js b/mods/deck-browser/browser.js
-index 0bcf2b4..5b85d48 100644
+index 0bcf2b4..5c8d7d2 100644
 --- a/mods/deck-browser/browser.js
 +++ b/mods/deck-browser/browser.js
 @@ -2,6 +2,7 @@
  // or a remote SSH machine, tunnels CDP over `ssh -L` when remote, streams JPEG frames via
  // `Page.startScreencast`, and forwards pointer, wheel, clipboard and keyboard input back via CDP.
  import { div, image } from 'gpui-kit'
-+import { shExec } from './shell.js'
++import { shExec, isWindows } from './shell.js'
  import { h_flex, v_flex, Input } from 'gpui-base'
  import { Buffer } from 'buffer'
  import * as fs from 'fs/promises'
@@ -37,16 +37,21 @@ index 0bcf2b4..5b85d48 100644
    }
  
    startReader(cx) {
-@@ -859,7 +860,7 @@ export class BrowserTab {
+@@ -859,7 +860,12 @@ export class BrowserTab {
    // on each machine involved stops them by this tab's name, also when a launch is still running
    // (its result never reaches a closed tab).
    cleanupProcesses() {
 -    const sweep = (on) => exec('sh', ['-c', buildDetachScript(), 'deck-detach', buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
-+    const sweep = (on) => shExec(buildDetachScript(), [buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
++    const sweep = (on) => {
++      // On Windows Git Bash has no setsid, and a background sweep is cut off when the host call
++      // returns; run it in the foreground there (it finishes in about a second).
++      if (!on && isWindows()) return shExec(buildSweepScript(), [this.tag], { on }).catch(() => {})
++      return shExec(buildDetachScript(), [buildSweepScript(), 'deck-sweep', this.tag], { on }).catch(() => {})
++    }
      const ops = [this.stopTunnel(), sweep(this.on)]
      if (this.on) ops.push(sweep(null))
      this.remotePid = null
-@@ -891,7 +892,7 @@ export class BrowserTab {
+@@ -891,7 +897,7 @@ export class BrowserTab {
          setShared(BROWSER_TABS, next)
        }
      }
@@ -55,6 +60,121 @@ index 0bcf2b4..5b85d48 100644
      await Promise.allSettled(ops)
    }
  
+diff --git a/mods/deck-browser/lib/browser.js b/mods/deck-browser/lib/browser.js
+index 274920a..e9a9fa0 100644
+--- a/mods/deck-browser/lib/browser.js
++++ b/mods/deck-browser/lib/browser.js
+@@ -167,15 +167,28 @@ export function buildLaunchScript() {
+     'OLDPID="${4:-}"',
+     'OLDDIR="${5:-}"',
+     'TAB="${6:-}"',
++    // On Windows this runs in Git Bash: Windows paths are converted with cygpath, and Git's ps
++    // (Cygwin style) needs different options than procps.
++    'OS=$(uname -s 2>/dev/null || echo "")',
++    'case "$OS" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac',
+     'if [ -n "$OLDDIR" ]; then',
+-    '  if [ -n "$OLDPID" ] && [ -s "$OLDDIR/DevToolsActivePort" ] && ps -o command= -p "$OLDPID" 2>/dev/null | grep -qF -- "--user-data-dir=$OLDDIR"; then',
++    '  LIVE=""',
++    '  if [ -n "$OLDPID" ] && [ -s "$OLDDIR/DevToolsActivePort" ]; then',
++    '    if [ "$WIN" = 1 ]; then CMD=$(ps -f -p "$OLDPID" 2>/dev/null || true); else CMD=$(ps -o command= -p "$OLDPID" 2>/dev/null || true); fi',
++    '    if printf "%s" "$CMD" | grep -qF -- "--user-data-dir=$OLDDIR"; then LIVE=1; fi',
++    '  fi',
++    '  if [ -n "$LIVE" ]; then',
+     '    printf "PID=%s\\nPORT=%s\\nWS=%s\\nDIR=%s\\n" "$OLDPID" "$(sed -n 1p "$OLDDIR/DevToolsActivePort" | tr -d "\\r")" "$(sed -n 2p "$OLDDIR/DevToolsActivePort" | tr -d "\\r")" "$OLDDIR"',
+     '    exit 0',
+     '  fi',
+     '  rm -rf "$OLDDIR" 2>/dev/null || true',
+     'fi',
+     'BIN=""',
+-    'if [ -n "${HERDR_BROWSER_BIN:-}" ] && [ -x "$HERDR_BROWSER_BIN" ]; then BIN="$HERDR_BROWSER_BIN"; fi',
++    'if [ -n "${HERDR_BROWSER_BIN:-}" ]; then',
++    '  HB="$HERDR_BROWSER_BIN"',
++    '  if [ "$WIN" = 1 ] && command -v cygpath >/dev/null 2>&1; then HB=$(cygpath -u "$HB" 2>/dev/null || printf "%s" "$HB"); fi',
++    '  if [ -x "$HB" ]; then BIN="$HB"; fi',
++    'fi',
+     'if [ -z "$BIN" ]; then',
+     '  for p in \\',
+     '    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \\',
+@@ -186,6 +199,24 @@ export function buildLaunchScript() {
+     '    if [ -x "$p" ]; then BIN="$p"; break; fi',
+     '  done',
+     'fi',
++    'if [ -z "$BIN" ] && [ "$WIN" = 1 ]; then',
++    '  LA="${LOCALAPPDATA:-}"',
++    '  if [ -n "$LA" ] && command -v cygpath >/dev/null 2>&1; then LA=$(cygpath -u "$LA" 2>/dev/null || printf "%s" "$LA"); fi',
++    '  for p in \\',
++    '    "/c/Program Files/Google/Chrome/Application/chrome.exe" \\',
++    '    "/c/Program Files (x86)/Google/Chrome/Application/chrome.exe" \\',
++    '    "$LA/Google/Chrome/Application/chrome.exe" \\',
++    '    "/c/Program Files/Chromium/Application/chrome.exe" \\',
++    '    "/c/Program Files (x86)/Chromium/Application/chrome.exe" \\',
++    '    "$LA/Chromium/Application/chrome.exe" \\',
++    '    "/c/Program Files/Microsoft/Edge/Application/msedge.exe" \\',
++    '    "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \\',
++    '    "/c/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe" \\',
++    '    "/c/Program Files (x86)/BraveSoftware/Brave-Browser/Application/brave.exe" \\',
++    '    "$LA/BraveSoftware/Brave-Browser/Application/brave.exe"; do',
++    '    if [ -n "$p" ] && [ -x "$p" ]; then BIN="$p"; break; fi',
++    '  done',
++    'fi',
+     'if [ -z "$BIN" ]; then',
+     '  for c in google-chrome google-chrome-stable chromium chromium-browser microsoft-edge brave-browser; do',
+     '    p=$(command -v "$c" 2>/dev/null || true)',
+@@ -202,9 +233,12 @@ export function buildLaunchScript() {
+     '  exit 127',
+     'fi',
+     'DIR=$(mktemp -d "${TMPDIR:-/tmp}/herdr-deck-browser.$TAB.XXXXXX")',
++    // Native Chrome on Windows does not understand Git Bash's /tmp path; report and pass a
++    // drive-letter profile path (also what appears on its command line for reconnect checks).
++    'PROFILE="$DIR"',
++    'if [ "$WIN" = 1 ] && command -v cygpath >/dev/null 2>&1; then PROFILE=$(cygpath -m "$DIR"); fi',
+     'LOG="$DIR/chrome.log"',
+     'EXTRA=""',
+-    'OS=$(uname -s 2>/dev/null || echo "")',
+     'if [ "$OS" = "Linux" ]; then EXTRA="--disable-dev-shm-usage"; fi',
+     'if [ "$OS" = "Linux" ] && [ "$(id -u)" -eq 0 ]; then EXTRA="$EXTRA --no-sandbox"; fi',
+     // `hc exec --on` kills the command's whole process group when it returns (nohup or not), so the
+@@ -212,7 +246,7 @@ export function buildLaunchScript() {
+     'DETACH=""',
+     'if command -v setsid >/dev/null 2>&1; then DETACH="setsid"; else set -m; fi',
+     // eslint-disable-next-line no-template-curly-in-string
+-    '$DETACH nohup "$BIN" --headless=new --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --user-data-dir="$DIR" --no-first-run --no-default-browser-check --disable-blink-features=AutomationControlled --lang="$BLANG" --window-size="$WSIZE" $EXTRA "$URL" </dev/null >"$LOG" 2>&1 &',
++    '$DETACH nohup "$BIN" --headless=new --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check --disable-blink-features=AutomationControlled --lang="$BLANG" --window-size="$WSIZE" $EXTRA "$URL" </dev/null >"$LOG" 2>&1 &',
+     'PID=$!',
+     'i=0',
+     'while [ $i -lt 120 ]; do',
+@@ -220,7 +254,7 @@ export function buildLaunchScript() {
+     '    PORT=$(sed -n "1p" "$DIR/DevToolsActivePort" | tr -d "\\r")',
+     '    WS=$(sed -n "2p" "$DIR/DevToolsActivePort" | tr -d "\\r")',
+     '    if [ -n "$PORT" ] && [ -n "$WS" ]; then',
+-    '      printf "PID=%s\\nPORT=%s\\nWS=%s\\nDIR=%s\\nBIN=%s\\n" "$PID" "$PORT" "$WS" "$DIR" "$BIN"',
++    '      printf "PID=%s\\nPORT=%s\\nWS=%s\\nDIR=%s\\nBIN=%s\\n" "$PID" "$PORT" "$WS" "$PROFILE" "$BIN"',
+     '      exit 0',
+     '    fi',
+     '  fi',
+@@ -307,14 +341,18 @@ export function buildSweepScript() {
+   return [
+     'TAB="$1"',
+     '[ -n "$TAB" ] || exit 0',
+-    'procs() { ps -ww -A -o pid= -o args= 2>/dev/null; }',
++    // Git Bash's ps is Cygwin style: -W -f lists Windows/child processes, with the pid in column 2.
++    'case "$(uname -s 2>/dev/null || echo "")" in',
++    '  MINGW*|MSYS*|CYGWIN*) PIDCOL=2; FORCE=1; procs() { ps -W -f 2>/dev/null || true; } ;;',
++    '  *) PIDCOL=1; procs() { ps -ww -A -o pid= -o args= 2>/dev/null || true; } ;;',
++    'esac',
+     // A launch asked for just before the tab closed may not have started yet.
+     'sleep 1',
+     'i=0',
+     'while [ $i -lt 600 ] && procs | grep -Eq -- "[d]eck-(launch|tunnel):$TAB "; do sleep 0.1; i=$((i + 1)); done',
+-    'B=$(procs | grep -E -- "[-]-user-data-dir=[^ ]*herdr-deck-browser\\.$TAB\\." | grep -v -- "--type=" | awk \'{print $1}\')',
+-    'S=$(procs | grep -E -- "[s]sh .*-E [^ ]*herdr-deck-ssh\\.$TAB\\." | awk \'{print $1}\')',
+-    'for p in $B $S; do kill "$p" 2>/dev/null; done',
++    'B=$(procs | grep -E -- "[-]-user-data-dir=[^ ]*herdr-deck-browser\\.$TAB\\." | grep -v -- "--type=" | awk -v c="$PIDCOL" \'{print $c}\')',
++    'S=$(procs | grep -E -- "[s]sh .*-E [^ ]*herdr-deck-ssh\\.$TAB\\." | awk -v c="$PIDCOL" \'{print $c}\')',
++    'for p in $B $S; do if [ -n "${FORCE:-}" ]; then kill -9 "$p" 2>/dev/null; else kill "$p" 2>/dev/null; fi; done',
+     'for p in $B $S; do',
+     '  j=0',
+     '  while kill -0 "$p" 2>/dev/null && [ $j -lt 50 ]; do sleep 0.1; j=$((j + 1)); done',
 diff --git a/mods/deck-browser/shell.js b/mods/deck-browser/shell.js
 new file mode 100644
 index 0000000..577ed4a
