@@ -1,1 +1,4 @@
-*.patch -whitespace
+# A patch must keep the bytes it was generated with: `-whitespace` only silences
+# the whitespace check, which still let `core.autocrlf` rewrite it to CRLF on
+# Windows and made `git apply` reject it.
+*.patch -text
